@@ -23,6 +23,7 @@ Strict Zero-Leakage Session Distribution:
 Total Dataset: 2,361 images, 2,361 labels (1:1 verified, zero session leakage).
 """
 
+import argparse
 import hashlib
 import os
 import shutil
@@ -52,6 +53,22 @@ BG_SPLIT_MAP: Dict[str, str] = {
 }
 
 
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Build Zero-Leakage Dataset v2 with Background Candidates."
+    )
+    parser.add_argument(
+        "--holdout-hard-neg",
+        type=str,
+        default="",
+        help=(
+            "Comma-separated hard-negative folder names to route to 'test' instead of 'train' "
+            "(e.g., floor_clutter_cards_notes)."
+        ),
+    )
+    return parser.parse_args()
+
+
 def compute_md5(filepath: Path) -> str:
     hasher = hashlib.md5()
     with open(filepath, "rb") as f:
@@ -61,11 +78,21 @@ def compute_md5(filepath: Path) -> str:
 
 
 def main():
+    args = parse_args()
+    split_map: Dict[str, str] = dict(BG_SPLIT_MAP)
+    holdout_folders = [f.strip() for f in args.holdout_hard_neg.split(",") if f.strip()]
+    for folder in holdout_folders:
+        if folder not in split_map:
+            raise ValueError(f"Unknown background folder in --holdout-hard-neg: '{folder}'")
+        split_map[folder] = "test"
+
     print("=" * 70)
     print("BUILDING ZERO-LEAKAGE DATASET V2 WITH BACKGROUND CANDIDATES")
     print(f"Base Dataset: {BASE_DATASET}")
     print(f"Background Source: {BG_CANDIDATES}")
     print(f"Target Dataset: {TARGET_DATASET}")
+    if holdout_folders:
+        print(f"Holdout Hard Negatives -> TEST: {holdout_folders}")
     print("=" * 70)
 
     if not BASE_DATASET.exists():
@@ -110,11 +137,11 @@ def main():
             continue
 
         folder_name = bg_folder.name
-        if folder_name not in BG_SPLIT_MAP:
+        if folder_name not in split_map:
             print(f"  [WARN] Unknown folder {folder_name}, skipping")
             continue
 
-        dest_split = BG_SPLIT_MAP[folder_name]
+        dest_split = split_map[folder_name]
         dst_img_dir = TARGET_DATASET / "images" / dest_split
         dst_lbl_dir = TARGET_DATASET / "labels" / dest_split
 
@@ -134,14 +161,18 @@ def main():
 
     # 4. Generate Dataset YAML
     print("\n[STEP 3/3] Generating Dataset Configuration YAML...")
+    train_total = base_counts["train"] + bg_counts["train"]
+    val_total = base_counts["val"] + bg_counts["val"]
+    test_total = base_counts["test"] + bg_counts["test"]
+    grand_total = train_total + val_total + test_total
     yaml_content = f"""# Origami Instance Segmentation Dataset v2 (Balanced Session Split + Backgrounds)
 # Base: v1 balanced split (1,963 images)
-# Backgrounds: 398 authentic images (6 sessions + laptop stickers + floor clutter + bedroom)
+# Backgrounds: {sum(bg_counts.values())} authentic images
 #
-# Train: 1,726 images (1,374 base + 352 BG, 20.4% BG)
-# Val:     356 images (  331 base +  25 BG,  7.0% BG)
-# Test:    279 images (  258 base +  21 BG,  7.5% BG)
-# Total: 2,361 images (100% Zero Session Leakage)
+# Train: {train_total} images ({base_counts['train']} base + {bg_counts['train']} BG, {bg_counts['train']/train_total*100:.1f}% BG)
+# Val:   {val_total} images ({base_counts['val']} base + {bg_counts['val']} BG, {bg_counts['val']/val_total*100:.1f}% BG)
+# Test:  {test_total} images ({base_counts['test']} base + {bg_counts['test']} BG, {bg_counts['test']/test_total*100:.1f}% BG)
+# Total: {grand_total} images (100% Zero Session Leakage)
 
 path: {TARGET_DATASET.as_posix()}
 train: images/train

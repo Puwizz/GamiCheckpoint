@@ -15,10 +15,15 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import List, Optional
 import numpy as np
 from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.evaluation.eval_and_benchmark import extract_per_class_seg, filter_unseen_bg_images
 
 
 def parse_args():
@@ -46,6 +51,12 @@ def parse_args():
         type=str,
         default="0",
         help="Device to run evaluation on.",
+    )
+    parser.add_argument(
+        "--extra-bg-dir",
+        type=str,
+        default="",
+        help="Optional directory of unseen external background images for FP benchmarking.",
     )
     return parser.parse_args()
 
@@ -75,13 +86,7 @@ def evaluate_split(model: YOLO, data_yaml: str, split: str, imgsz: int, device: 
     seg_p = float(val_results.seg.mp) * 100
     seg_r = float(val_results.seg.mr) * 100
 
-    per_class_seg = {}
-    class_names = val_results.names
-    for i, name in class_names.items():
-        if i < len(val_results.seg.maps):
-            per_class_seg[name] = {
-                "map50": float(val_results.seg.maps[i]) * 100,
-            }
+    per_class_seg = extract_per_class_seg(val_results)
 
     metrics = {
         "box_mAP50": round(box_map50, 2),
@@ -97,44 +102,61 @@ def evaluate_split(model: YOLO, data_yaml: str, split: str, imgsz: int, device: 
     return metrics
 
 
-def benchmark_background_suppression(model: YOLO, imgsz: int, device: str):
+def benchmark_background_suppression(
+    model: YOLO,
+    imgsz: int,
+    device: str,
+    data_yaml_path: Optional[Path] = None,
+    extra_bg_dir: Optional[Path] = None,
+):
     """
-    Test model against pure background images (hard negative stickers, keyboards, floor, bedroom).
-    All background images have 0-byte label files.
+    Test model against strictly unseen pure background images (0-byte labels in test split
+    plus optional unseen external background folder), excluding any MD5 overlap with train.
     """
     print(f"\n" + "=" * 60)
-    print("Benchmarking False Positive Suppression on Pure Background Samples...")
+    print("Benchmarking False Positive Suppression on Unseen Background Samples...")
     print("=" * 60)
 
     dataset_root = ROOT / "data" / "origami_seg_v2_bg_balanced"
-    # Find all 0-byte label files in test set and all background_candidates
-    bg_image_paths = []
-    
+    if data_yaml_path is not None and data_yaml_path.exists():
+        import yaml
+        with open(data_yaml_path, "r", encoding="utf-8") as f:
+            data_cfg = yaml.safe_load(f) or {}
+        dataset_root = Path(data_cfg.get("path", dataset_root))
+
+    candidate_paths: List[Path] = []
+
     # 1. Test set backgrounds (unseen session_006 floor backgrounds)
     test_labels_dir = dataset_root / "labels" / "test"
     test_imgs_dir = dataset_root / "images" / "test"
-    for label_path in test_labels_dir.glob("*.txt"):
-        if label_path.stat().st_size == 0:
-            for ext in [".jpg", ".png", ".jpeg"]:
-                img_path = test_imgs_dir / f"{label_path.stem}{ext}"
-                if img_path.exists():
-                    bg_image_paths.append(img_path)
-                    break
+    if test_labels_dir.exists():
+        for label_path in sorted(test_labels_dir.glob("*.txt")):
+            if label_path.stat().st_size == 0:
+                for ext in [".jpg", ".png", ".jpeg"]:
+                    img_path = test_imgs_dir / f"{label_path.stem}{ext}"
+                    if img_path.exists():
+                        candidate_paths.append(img_path)
+                        break
 
-    # 2. Add candidates from data/background_candidates (keyboard, sticker, etc.)
-    bg_candidates_dir = ROOT / "data" / "background_candidates"
-    if bg_candidates_dir.exists():
-        for category_dir in bg_candidates_dir.iterdir():
-            if category_dir.is_dir() and category_dir.name != "raw_bg":
-                for img_path in list(category_dir.glob("*.jpg"))[:15]:
-                    bg_image_paths.append(img_path)
+    # 2. Optional strictly unseen external background images
+    if extra_bg_dir is not None:
+        if extra_bg_dir.exists():
+            for img_path in sorted(extra_bg_dir.rglob("*.*")):
+                if img_path.suffix.lower() in {".jpg", ".png", ".jpeg"}:
+                    candidate_paths.append(img_path)
+        else:
+            print(f"[WARN] --extra-bg-dir does not exist, skipping: {extra_bg_dir}")
 
-    bg_image_paths = list(set(bg_image_paths))
-    print(f"Total background test images to benchmark: {len(bg_image_paths)}")
+    bg_image_paths, excluded_train_overlap = filter_unseen_bg_images(
+        candidate_paths,
+        dataset_root / "images" / "train",
+    )
+    print(f"Total unseen background test images to benchmark: {len(bg_image_paths)}")
 
     # Run inference at low threshold conf=0.10 to detect any residual hallucinations
     fp_results = {
         "total_bg_images": len(bg_image_paths),
+        "excluded_train_overlap": excluded_train_overlap,
         "detections_at_010": 0,
         "detections_at_025": 0,
         "detections_at_050": 0,
@@ -248,11 +270,20 @@ def main():
         print(f"[INFO] Copied {model_path} -> {canonical}")
         model_path = canonical
 
+    raw_extra = getattr(args, "extra_bg_dir", None)
+    extra_bg_dir = Path(raw_extra.strip()) if isinstance(raw_extra, str) and raw_extra.strip() else None
+
     print(f"[INFO] Evaluating model: {model_path}")
     model = YOLO(str(model_path))
     val_metrics = evaluate_split(model, args.data, "val", args.imgsz, args.device)
     test_metrics = evaluate_split(model, args.data, "test", args.imgsz, args.device)
-    fp_metrics = benchmark_background_suppression(model, args.imgsz, args.device)
+    fp_metrics = benchmark_background_suppression(
+        model,
+        args.imgsz,
+        args.device,
+        data_yaml_path=Path(args.data),
+        extra_bg_dir=extra_bg_dir,
+    )
 
     all_results = {
         "val_metrics": val_metrics,
