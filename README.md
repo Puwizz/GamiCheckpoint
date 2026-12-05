@@ -10,7 +10,7 @@ The system guides users through traditional Japanese origami steps via webcam, v
 
 ### 1. Prerequisites
 - Python 3.10+ (CUDA GPU recommended for real-time inference)
-- Node.js 18+ (optional, only needed if modifying TypeScript frontend)
+- Node.js 18+ (required to build the TypeScript frontend bundle)
 
 ### 2. Setup Python Environment
 ```bash
@@ -30,13 +30,41 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 3. Model Weights
-Place the trained YOLO11s-seg weights at:
-```text
-checkpoints/yolo_runs/origami_yolo_run11_yolo11s-seg_v3_bg/weights/best.pt
+### 3. Build Frontend
+`frontend/dist/` is not committed to Git, so build the web UI once before starting FastAPI:
+```bash
+cd frontend
+npm install
+npm run build
+cd ..
 ```
 
-### 4. Run the Server
+### 4. Model Weights & Optional Media
+Model weights (`*.pt`) are excluded from Git. Download `best.pt` from the project release / shared link *(TODO: add download link)* and place it in **any** of the following supported locations:
+
+- **Default path (recommended):**
+  ```text
+  checkpoints/yolo_runs/origami_yolo_run11_yolo11s-seg_v3_bg/weights/best.pt
+  ```
+- **Fallback folders (auto-discovered by `FigureRegistry`):**
+  ```text
+  weights/checkpoints/best.pt
+  # or
+  weights/base/best.pt
+  ```
+- **Custom path override (environment variable):**
+  ```powershell
+  # Windows PowerShell
+  $env:GAMISENPAI_MODEL_PATH = "path/to/best.pt"
+  ```
+  ```bash
+  # macOS / Linux
+  export GAMISENPAI_MODEL_PATH="path/to/best.pt"
+  ```
+
+> **Optional tutorial videos:** Place `step-1.mp4` through `step-6.mp4` in `frontend/public/videos/` (see `frontend/public/videos/README.md`). If omitted, the UI automatically falls back to the bundled static reference images in `frontend/public/references/`.
+
+### 5. Run the Server
 ```bash
 # Windows PowerShell
 .\start_server.ps1
@@ -180,8 +208,7 @@ npm test
 ```text
 GamiSenpai/
 ├── app/                  # FastAPI web application
-│   ├── app.py            # API routes (/api/figures, /api/predict)
-│   └── static/           # SPA HTML, CSS, JavaScript bundle, tutorial videos
+│   └── app.py            # API routes (/api/figures, /api/predict) & serves frontend/dist
 ├── configs/              # Configurations
 │   ├── figures/          # Origami figure definitions (crane.json, frog.json)
 │   └── *.yaml            # YOLO dataset training configs
