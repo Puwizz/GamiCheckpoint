@@ -73,18 +73,18 @@
     }
   },
   "fp_metrics": {
-    "total_bg_images": 21,
+    "total_bg_images": 196,
     "excluded_train_overlap": 0,
-    "detections_at_010": 1,
-    "detections_at_025": 0,
-    "detections_at_050": 0,
-    "max_conf_observed": 0.1509,
+    "detections_at_010": 93,
+    "detections_at_025": 79,
+    "detections_at_050": 61,
+    "max_conf_observed": 0.965,
     "worst_false_positive": {
-      "image": "bg_session_006_noon_floor_v22_f5_noon_floor.jpg",
-      "class": "Chk5",
-      "conf": 0.1509
+      "image": "unseen_hn_VID_20261205_155709_f0120.jpg",
+      "class": "Chk1",
+      "conf": 0.965
     },
-    "clean_rate_at_025": 100.0,
-    "clean_rate_at_050": 100.0
+    "clean_rate_at_025": 59.69,
+    "clean_rate_at_050": 68.88
   }
 }
