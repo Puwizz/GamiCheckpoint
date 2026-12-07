@@ -5,13 +5,13 @@ Evaluates any YOLO11-seg run on:
 1. Validation set (unseen session_004 daylight bedroom + 25 authentic backgrounds)
 2. Test set (unseen session_006 glossy floor tiles + 21 authentic backgrounds)
 3. False-Positive suppression benchmark on pure background / negative samples:
-   - Measures False Positive Rate (FPR) at conf=0.25, 0.50, 0.70
+   - Measures False Positive Rate (FPR) at conf=0.10, 0.25, 0.50
    - Measures Max False Positive Confidence on hard negative items (stickers, keyboards, floors)
 4. Compares against baseline runs (Run 9 and Run 10).
 5. Generates Markdown evaluation report and JSON summary.
 
 Usage:
-    python scripts/yolo/eval_and_benchmark.py --name origami_yolo_run11_yolo11s-seg_v3_bg --data configs/origami_seg_v3_bg_balanced.yaml
+    python scripts/evaluation/eval_and_benchmark.py --name origami_yolo_run11_yolo11s-seg_v3_bg --data configs/origami_seg_v3_bg_balanced.yaml
 """
 
 import argparse
@@ -196,14 +196,17 @@ def benchmark_background_suppression(
     import yaml
     with open(data_yaml_path, "r", encoding="utf-8") as f:
         data_cfg = yaml.safe_load(f) or {}
-    dataset_root = Path(data_cfg.get("path", ROOT / "data" / "origami_seg_v2_bg_balanced"))
+    raw_dataset_path = data_cfg.get("path", ROOT / "data" / "origami_seg_v2_bg_balanced")
+    dataset_root = Path(raw_dataset_path)
+    if not dataset_root.is_absolute():
+        dataset_root = (ROOT / dataset_root).resolve()
 
     test_labels_dir = dataset_root / "labels" / "test"
     test_imgs_dir = dataset_root / "images" / "test"
     if test_labels_dir.exists():
         for label_path in sorted(test_labels_dir.glob("*.txt")):
             if label_path.stat().st_size == 0:
-                for ext in [".jpg", ".png", ".jpeg"]:
+                for ext in (".jpg", ".JPG", ".jpeg", ".JPEG", ".png", ".PNG"):
                     img_path = test_imgs_dir / f"{label_path.stem}{ext}"
                     if img_path.exists():
                         candidate_paths.append(img_path)
@@ -226,6 +229,7 @@ def benchmark_background_suppression(
     fp_results = {
         "total_bg_images": len(bg_image_paths),
         "excluded_train_overlap": excluded_train_overlap,
+        "predict_conf_floor": 0.01,
         "detections_at_010": 0,
         "detections_at_025": 0,
         "detections_at_050": 0,
@@ -234,7 +238,7 @@ def benchmark_background_suppression(
     }
 
     for img_path in bg_image_paths:
-        res = model.predict(source=str(img_path), conf=0.10, imgsz=imgsz, device=device, verbose=False)[0]
+        res = model.predict(source=str(img_path), conf=0.01, imgsz=imgsz, device=device, verbose=False)[0]
         boxes = res.boxes
         if len(boxes) > 0:
             confs = boxes.conf.cpu().numpy()
@@ -248,25 +252,36 @@ def benchmark_background_suppression(
                     "conf": round(max_c, 4),
                 }
 
-            fp_results["detections_at_010"] += 1
+            if max_c >= 0.10:
+                fp_results["detections_at_010"] += 1
             if max_c >= 0.25:
                 fp_results["detections_at_025"] += 1
             if max_c >= 0.50:
                 fp_results["detections_at_050"] += 1
 
-    total = len(bg_image_paths) if len(bg_image_paths) > 0 else 1
-    fp_results["clean_rate_at_025"] = round((1.0 - fp_results["detections_at_025"] / total) * 100, 2)
-    fp_results["clean_rate_at_050"] = round((1.0 - fp_results["detections_at_050"] / total) * 100, 2)
+    total = len(bg_image_paths)
+    if total > 0:
+        fp_results["clean_rate_at_025"] = round((1.0 - fp_results["detections_at_025"] / total) * 100, 2)
+        fp_results["clean_rate_at_050"] = round((1.0 - fp_results["detections_at_050"] / total) * 100, 2)
+    else:
+        fp_results["clean_rate_at_025"] = None
+        fp_results["clean_rate_at_050"] = None
 
+    cr_025_str = f"{fp_results['clean_rate_at_025']}%" if fp_results["clean_rate_at_025"] is not None else "N/A"
+    cr_050_str = f"{fp_results['clean_rate_at_050']}%" if fp_results["clean_rate_at_050"] is not None else "N/A"
     print(f"Max False Positive Conf Observed: {fp_results['max_conf_observed'] * 100:.2f}%")
-    print(f"Clean Negative Rate at Conf=0.25: {fp_results['clean_rate_at_025']}%")
-    print(f"Clean Negative Rate at Conf=0.50: {fp_results['clean_rate_at_050']}%")
+    print(f"Clean Negative Rate at Conf=0.25: {cr_025_str}")
+    print(f"Clean Negative Rate at Conf=0.50: {cr_050_str}")
     return fp_results
 
 
 def generate_benchmark_report(run_name: str, val_metrics: dict, test_metrics: dict, fp_metrics: dict, output_path: Path):
     run9_test_map50 = 92.75
     run10_test_map50 = 92.40
+    cr_025 = fp_metrics.get("clean_rate_at_025")
+    cr_050 = fp_metrics.get("clean_rate_at_050")
+    cr_025_str = f"{cr_025}%" if cr_025 is not None else "N/A"
+    cr_050_str = f"{cr_050}%" if cr_050 is not None else "N/A"
 
     report_md = f"""# รายงานผลการประเมินและเปรียบเทียบ {run_name}
 ## (Model Benchmark & False Positive Suppression Report)
@@ -296,8 +311,8 @@ def generate_benchmark_report(run_name: str, val_metrics: dict, test_metrics: di
 
 ทดสอบกับตัวอย่าง Background ที่ไม่เคยเห็นในการฝึกสอน ({fp_metrics['total_bg_images']} ตัวอย่าง; ตัดภาพซ้ำกับ Train ออก {fp_metrics.get('excluded_train_overlap', 0)} ภาพ):
 
-* **Clean Suppression Rate (at Conf = 0.25):** **`{fp_metrics['clean_rate_at_025']}%`**
-* **Clean Suppression Rate (at Conf = 0.50):** **`{fp_metrics['clean_rate_at_050']}%`**
+* **Clean Suppression Rate (at Conf = 0.25):** **`{cr_025_str}`**
+* **Clean Suppression Rate (at Conf = 0.50):** **`{cr_050_str}`**
 * **Max Confidence Observed บนสิ่งรบกวน:** **`{fp_metrics['max_conf_observed'] * 100:.2f}%`**
 * **Worst False Positive Case:** `{fp_metrics['worst_false_positive']}`
 
@@ -329,11 +344,11 @@ def main():
             sys.exit(1)
 
     canonical = ROOT / "checkpoints" / "yolo_runs" / run_name / "weights" / "best.pt"
-    if model_path != canonical:
+    if model_path.resolve() != canonical.resolve():
         canonical.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(model_path, canonical)
         print(f"[INFO] Copied {model_path} -> {canonical}")
-        model_path = canonical
+    model_path = canonical
 
     raw_extra = getattr(args, "extra_bg_dir", None)
     extra_bg_dir = Path(raw_extra.strip()) if isinstance(raw_extra, str) and raw_extra.strip() else None
