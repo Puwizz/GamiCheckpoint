@@ -163,6 +163,7 @@ class StepVerifier:
         conf_threshold: Optional[float] = None,
         imgsz: int = 640,
         step_prior_penalty: float = 15.0,
+        step_min_confidences: Optional[Dict[str, float]] = None,
     ):
         if conf_threshold is not None:
             self.min_confidence = round(conf_threshold * 100.0, 2) if conf_threshold <= 1.0 else round(conf_threshold, 2)
@@ -170,6 +171,12 @@ class StepVerifier:
         else:
             self.min_confidence = round(min_confidence, 2)
             self.conf_threshold = min_confidence / 100.0 if min_confidence > 1.0 else min_confidence
+
+        self.step_min_confidences: Dict[str, float] = {}
+        if step_min_confidences:
+            for cls_name, raw_thresh in step_min_confidences.items():
+                val = float(raw_thresh)
+                self.step_min_confidences[cls_name] = round(val * 100.0, 2) if val <= 1.0 else round(val, 2)
 
         self.min_top_gap = min_top_gap
         self.classes = list(classes)
@@ -362,7 +369,8 @@ class StepVerifier:
                 "confidence": conf_pct,
             })
 
-        effective_min_conf = min(100.0, self.min_confidence + _prior_penalty_for_class(best_cls_name))
+        base_min_conf = self.step_min_confidences.get(best_cls_name, self.min_confidence)
+        effective_min_conf = min(100.0, base_min_conf + _prior_penalty_for_class(best_cls_name))
         if best_cls_name == "Chk0_NonOrigami":
             recognized = False
             recognition_reason = "non_origami"

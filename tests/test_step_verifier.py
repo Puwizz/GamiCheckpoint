@@ -400,3 +400,59 @@ def test_step_prior_dampens_distant_step_when_competing_with_expected_step():
     assert result.step_number == 1
     assert result.confidence == 58.0
     assert result.recognition_thresholds["min_confidence"] == 55.0
+
+
+def test_per_step_min_confidence_allows_lower_chk1_while_keeping_chk2_strict():
+    step_thresholds = {"Chk1": 35.0, "Chk2": 55.0, "Chk3": 55.0}
+    frame = create_bright_frame()
+
+    # Chk1 at 38% should pass because Chk1 min_confidence is 35%
+    adapter_chk1 = SyntheticDetectorAdapter(detections=[
+        Detection(class_name="Chk1", confidence=0.38, bbox=(10, 20, 100, 120)),
+    ])
+    verifier_chk1 = StepVerifier(
+        detector=adapter_chk1,
+        classes=("Chk1", "Chk2", "Chk3", "Chk4", "Chk5", "Chk6"),
+        conf_threshold=0.55,
+        min_top_gap=12.0,
+        step_min_confidences=step_thresholds,
+    )
+    res1 = verifier_chk1.verify_bgr(frame, expected_step=1)
+    assert res1.recognized is True
+    assert res1.prediction == "Chk1"
+    assert res1.recognition_thresholds["min_confidence"] == 35.0
+
+    # Chk2 at 48% should be rejected because Chk2 min_confidence is 55%
+    adapter_chk2 = SyntheticDetectorAdapter(detections=[
+        Detection(class_name="Chk2", confidence=0.48, bbox=(10, 20, 100, 120)),
+    ])
+    verifier_chk2 = StepVerifier(
+        detector=adapter_chk2,
+        classes=("Chk1", "Chk2", "Chk3", "Chk4", "Chk5", "Chk6"),
+        conf_threshold=0.55,
+        min_top_gap=12.0,
+        step_min_confidences=step_thresholds,
+    )
+    res2 = verifier_chk2.verify_bgr(frame, expected_step=2)
+    assert res2.recognized is False
+    assert res2.recognition_reason == "low_confidence"
+    assert res2.recognition_thresholds["min_confidence"] == 55.0
+
+
+def test_min_top_gap_blocks_ambiguous_chk2_vs_chk3():
+    frame = create_bright_frame()
+    adapter = SyntheticDetectorAdapter(detections=[
+        Detection(class_name="Chk2", confidence=0.64, bbox=(10, 20, 100, 120)),
+        Detection(class_name="Chk3", confidence=0.56, bbox=(12, 22, 98, 118)),
+    ])
+    verifier = StepVerifier(
+        detector=adapter,
+        classes=("Chk1", "Chk2", "Chk3", "Chk4", "Chk5", "Chk6"),
+        conf_threshold=0.55,
+        min_top_gap=12.0,
+        step_min_confidences={"Chk1": 35.0, "Chk2": 55.0, "Chk3": 55.0},
+    )
+    res = verifier.verify_bgr(frame, expected_step=2)
+    assert res.recognized is False
+    assert res.recognition_reason == "ambiguous_step"
+    assert res.top_gap == 8.0

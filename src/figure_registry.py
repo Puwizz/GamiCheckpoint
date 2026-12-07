@@ -150,6 +150,19 @@ class FigureRegistry:
 
         return candidate
 
+    def get_step_min_confidences(self, figure_id: str) -> Dict[str, float]:
+        """Return a mapping of class_name to per-step minimum confidence percentage."""
+        fig = self.get(figure_id)
+        if not fig:
+            return {}
+        thresholds: Dict[str, float] = {}
+        for step in fig.get("steps", []):
+            c_name = step.get("class_name")
+            min_conf = step.get("min_confidence")
+            if c_name and min_conf is not None:
+                thresholds[c_name] = float(min_conf)
+        return thresholds
+
     def clear_verifiers(self) -> None:
         """Clear all cached verifier instances."""
         self._verifiers.clear()
@@ -173,6 +186,8 @@ class FigureRegistry:
 
         classes = tuple(self.get_classes(figure_id))
         conf_threshold = float(fig.get("conf_threshold", 0.55))
+        min_top_gap = float(fig.get("min_top_gap", 8.0))
+        step_min_confidences = self.get_step_min_confidences(figure_id)
         imgsz = int(fig.get("imgsz", 640))
         try:
             if model_path.endswith(".pt"):
@@ -181,6 +196,8 @@ class FigureRegistry:
                     model_path=model_path,
                     classes=classes,
                     conf_threshold=conf_threshold,
+                    min_top_gap=min_top_gap,
+                    step_min_confidences=step_min_confidences or None,
                     imgsz=imgsz,
                     device=device,
                 )
