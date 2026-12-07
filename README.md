@@ -44,7 +44,7 @@ Model weights (`*.pt`) are excluded from Git. Download `best.pt` from the projec
 
 - **Default path (recommended):**
   ```text
-  checkpoints/yolo_runs/origami_yolo_run11_yolo11s-seg_v3_bg/weights/best.pt
+  checkpoints/yolo_runs/origami_yolo_run12_yolo11s-seg_v4_bg/weights/best.pt
   ```
 - **Fallback folders (auto-discovered by `FigureRegistry`):**
   ```text
@@ -129,44 +129,50 @@ flowchart LR
 
 ---
 
-## Model Benchmark (Run 11 — Pre-Augmented + Background-Hardened)
+## Model Benchmark (Run 12 — Clean v4 + Scene-Isolated Hard Negatives)
 
-The production model is **YOLO11s-seg (Run 11)** trained on the versioned dataset `data/origami_seg_v3_bg_balanced/` (4,281 unique images: 3,648 train, 356 val, 279 test) combining **Pre-Augmented multi-angle origami data (3,296 images)** with **352 authentic hard-negative background images (9.65% in Train)**, audited for **Zero Data Leakage** across physical sessions, videos, and MD5 hashes.
+The production model is **YOLO11s-seg (Run 12)** trained on `data/origami_seg_v4_bg_balanced/` (2,464 unique images: 1,829 train [1,374 clean origami + 455 authentic hard-negative backgrounds, 24.9% BG], 356 val, 279 test) with **online augmentation only** and audited for **Zero Data Leakage** across physical sessions, video IDs (`VID_*`), and MD5 hashes.
 
-### 1. Milestone Segmentation Performance (Unseen Test Set: `session_006` Glossy Floor Tiles)
+### 1. Milestone Segmentation Performance (Run 12 on Unseen Test Set: `session_006` Glossy Floor Tiles)
 
-| Milestone | Target Class | Mask mAP50 | Mask mAP50-95 | Precision | Recall |
-|---|---|:---:|:---:|:---:|:---:|
-| Step 1 | Chk1 (Square Base) | **99.50%** | 96.56% | 98.8% | 100.0% |
-| Step 2 | Chk2 (Kite Folds) | **94.05%** | 85.49% | 89.8% | 82.8% |
-| Step 3 | Chk3 (Bird Base Prep) | **99.49%** | 94.19% | 100.0% | 96.6% |
-| Step 4 | Chk4 (Bird Base / Neck & Tail) | **91.79%** | 79.73% | 89.5% | 77.8% |
-| Step 5 | Chk5 (Head Fold) | **87.34%** | 72.44% | 77.9% | 86.7% |
-| Step 6 | Chk6 (Completed Crane) | **88.50%** | 79.01% | 90.0% | 88.2% |
-| **Overall (Test)** | **session_006 Floor** | **`93.45%`** | **`84.57%`** | **`90.99%`** | **`88.69%`** |
-| **Overall (Val)** | **session_004 Bedroom** | **`91.49%`** | **`85.95%`** | **`91.40%`** | **`80.06%`** |
+| Milestone | Target Class | Mask mAP50 | Mask mAP50-95 |
+|---|---|:---:|:---:|
+| Step 1 | Chk1 (Square Base) | **99.50%** | 97.69% |
+| Step 2 | Chk2 (Kite Folds) | **93.76%** | 81.35% |
+| Step 3 | Chk3 (Bird Base Prep) | **99.48%** | 93.95% |
+| Step 4 | Chk4 (Bird Base / Neck & Tail) | **93.11%** | 81.32% |
+| Step 5 | Chk5 (Head Fold) | **88.01%** | 70.04% |
+| Step 6 | Chk6 (Completed Crane) | **88.50%** | 79.88% |
+| **Overall (Test)** | **session_006 Floor** | **`93.73%`** | **`84.04%`** |
+| **Overall (Val)** | **session_004 Bedroom** | **`95.63%`** | **`90.43%`** |
 
-- **Test Set (`session_006`):** Overall Test Mask mAP50 reached **93.45%** (**84.57%** Mask mAP50-95), and `Chk5` (Head Fold, 25 test instances) reached **87.34%**.
-- **Val Set (`session_004`) Trade-off:** Validation performance dropped compared to Run 10 (`93.82%` → **91.49%** Mask mAP50; Recall `-7.04%` to **80.06%**), with `Chk4` on Val at **66.57%** Mask mAP50 (`59.63%` mAP50-95).
-- **Inference Speed:** **7.9 ms per frame (~125 FPS)** on NVIDIA GeForce RTX 5050 Laptop GPU (640x640 resolution).
+- **Val Set (`session_004`):** Reached **95.63%** Mask mAP50 (**90.43%** mAP50-95), **97.82%** Precision, and **93.24%** Recall (`Chk4` improved from `66.57%` in Run 11 to **79.96%**).
+- **Test Set (`session_006`) Trade-off:** Reached **93.73%** Mask mAP50 (**84.04%** mAP50-95) and **97.32%** Precision; Recall is **84.35%** (`-4.34%` vs Run 11's `88.69%`) as the model became more conservative against background clutter (`Chk5` has 15 test instances).
+- **Inference Speed:** **7.9 ms per frame (~125 FPS)** measured for YOLO11s-seg (640x640) on NVIDIA GeForce RTX 5050 Laptop GPU.
 
-### 2. Hard-Negative False-Positive Suppression Benchmark
+### 2. Cross-Run Comparison (Run 10 vs Run 11 vs Run 12 — Post-Leakage-Audit)
 
-Tested post-leakage-audit against 196 authentic unseen hard-negative clutter frames (0 images overlapping with Train):
+| Metric | Run 10 (`v2`) | Run 11 (`v3`) | Run 12 (`v4`) | Run 12 vs Run 11 |
+|---|:---:|:---:|:---:|---|
+| **Val (`session_004`) Mask mAP50** | 93.83% | 91.49% | **95.63%** | **+4.14%** |
+| **Val (`session_004`) Mask mAP50-95** | 89.09% | 85.95% | **90.43%** | **+4.48%** |
+| **Val Precision / Recall** | 94.72% / 87.10% | 91.40% / 80.06% | **97.82% / 93.24%** | **+6.42% / +13.18%** |
+| **Test (`session_006`) Mask mAP50** | 92.43% | 93.45% | **93.73%** | **+0.28%** |
+| **Test (`session_006`) Mask mAP50-95** | 82.82% | **84.57%** | 84.04% | `-0.53%` |
+| **Test Precision / Recall** | 91.53% / 87.16% | 90.99% / **88.69%** | **97.32%** / 84.35% | **+6.33%** P / `-4.34%` R |
+| **Unseen BG Clean Rate (`@0.25` / `@0.50`)** | 95.24% / 100.00% *(21 imgs)* | 59.69% / 68.88% *(196 imgs)* | **100.0% / 100.0%** *(93 imgs)* | 0 detections on unseen holdout |
+| **Max Negative Conf Observed** | 44.97% | 96.50% (`Chk1`) | **< 10.0%** *(0/93 at `conf >= 0.10`)* | Cleared `VID_20261205_155709` |
 
-| Test Condition | Metric Result | Engineering Interpretation |
-|---|:---:|---|
-| **Max Negative Conf Observed** | **96.50%** | Worst-case false positive (`Chk1` on unseen blank paper) |
-| **Clean Suppression Rate (Conf >= 0.25)** | **59.69%** | 79 / 196 unseen background frames produced detections |
-| **Clean Suppression Rate (Conf >= 0.50)** | **68.88%** | 61 / 196 unseen frames triggered above 50%; addressed in Dataset v4 / Run 12 |
+> **Hard-Negative Denominator Note:** Run 11 was audited against 196 unseen background frames (`0` train overlap), where blank paper on tile floor triggered `Chk1` at `96.50%`. For Dataset v4, 103 scene-isolated hard-negative frames were moved into Train, and Run 12 was evaluated on the remaining **93 strictly unseen frames** (**72 scene-isolated holdout frames** from `data/unseen_hard_negatives_v4_holdout/` + **21 Test BG frames**, `0` train overlap), producing `0` detections even at `conf >= 0.10`.
 
 ### 3. Empirical Evidence & Benchmark Artifacts
 
 All empirical logs, evaluation reports, raw metrics, and training diagnostics are preserved under `docs/`:
-- **Comprehensive Benchmark Report:** [`docs/ORIGAMI_YOLO_RUN11_YOLO11S-SEG_V3_BG_BENCHMARK_REPORT.md`](docs/ORIGAMI_YOLO_RUN11_YOLO11S-SEG_V3_BG_BENCHMARK_REPORT.md)
-- **Raw Evaluation Metrics JSON:** [`docs/origami_yolo_run11_yolo11s-seg_v3_bg_metrics.json`](docs/origami_yolo_run11_yolo11s-seg_v3_bg_metrics.json)
+- **Run 12 Benchmark Report (Production):** [`docs/ORIGAMI_YOLO_RUN12_YOLO11S-SEG_V4_BG_BENCHMARK_REPORT.md`](docs/ORIGAMI_YOLO_RUN12_YOLO11S-SEG_V4_BG_BENCHMARK_REPORT.md)
+- **Run 12 Raw Metrics JSON:** [`docs/origami_yolo_run12_yolo11s-seg_v4_bg_metrics.json`](docs/origami_yolo_run12_yolo11s-seg_v4_bg_metrics.json)
+- **Run 11 Benchmark Report & Metrics (Pre-v4 Audit):** [`docs/ORIGAMI_YOLO_RUN11_YOLO11S-SEG_V3_BG_BENCHMARK_REPORT.md`](docs/ORIGAMI_YOLO_RUN11_YOLO11S-SEG_V3_BG_BENCHMARK_REPORT.md) | [`docs/origami_yolo_run11_yolo11s-seg_v3_bg_metrics.json`](docs/origami_yolo_run11_yolo11s-seg_v3_bg_metrics.json)
 - **Zero-Leakage Session Audit History:** [`docs/DATASET_SPLIT_AND_LEAKAGE_HISTORY.md`](docs/DATASET_SPLIT_AND_LEAKAGE_HISTORY.md)
-- **Training Diagnostics & Visual Curves:**
+- **Training Diagnostics & Visual Curves (Run 11 Baseline Artifacts):**
   - [Normalized Confusion Matrix](docs/assets/confusion_matrix_normalized.png)
   - [Training Metrics & Loss Curves (50 Epochs)](docs/assets/results.png)
   - [Mask Precision-Recall Curve](docs/assets/MaskPR_curve.png)
@@ -176,7 +182,7 @@ All empirical logs, evaluation reports, raw metrics, and training diagnostics ar
 
 ## Operational Scope & Out-of-Distribution Defense
 
-- **Background Hardening:** Built-in negative-class supervision (0-byte labels) penalizes familiar non-origami clutter (stickers, keyboards, mousepads, household objects); unseen blank-paper and empty-hand false positives identified in the Run 11 audit are being addressed in Dataset v4 / Run 12.
+- **Background Hardening:** Built-in negative-class supervision (0-byte labels) in Dataset v4 / Run 12 includes scene-isolated blank-paper and empty-hand hard negatives, eliminating false positives across 93 unseen holdout/test background frames (`0/93` detections at `conf >= 0.10`).
 - **Out-of-Distribution Safeguards:**
   1. **Global Confidence Gating (55%):** Suppresses low-confidence background artifacts directly at the verifier layer.
   2. **Ambiguity Gating (`top_gap` >= 8%):** Prevents confused multi-class boundaries.

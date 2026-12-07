@@ -191,5 +191,34 @@ ALL AUDIT CHECKS PASSED: DATASET IS 100% CLEAN OF DATA LEAKAGE!
 2. **ข้อจำกัดด้าน Unseen Hard Negatives:** หลังล้าง Train-to-Benchmark Leakage ออก พบว่าโมเดล Run 11 ยังคงเกิด False Positive บนกระดาษเปล่าและพื้นหลังที่ไม่เคยเห็น (`Clean Rate 68.88%` ที่ `conf=0.50`, Max Conf `96.50%`)
 3. **แนวทางแก้ไขในขั้นถัดไป (v4 / Run 12):** นำบทเรียนนี้ไปสร้าง Dataset v4 ที่เพิ่ม Unseen Blank-Paper & Empty-Hand Hard Negatives แบบแยก Scene ชัดเจนระหว่าง Train และ Holdout Benchmark
 
+---
+
+## 9. ผลการทดลอง Run 12: Dataset v4 (v2 Clean + Scene-Isolated Hard Negatives)
+
+**เป้าหมาย:** แก้ปัญหาภาพหลอนบนกระดาษเปล่าและมือเปล่าที่ไม่เคยเห็นใน Run 11 โดยกลับไปใช้ชุดข้อมูลต้นฉบับไม่ผ่าน pre-augmentation (`v2 Clean`: 1,374 ภาพจาก `session_001, 002, 003, 005`) ร่วมกับภาพ Hard Negatives รวม **455 ภาพ (24.9% ของ Train = 1,829 ภาพ)** ที่แยก **Scene / Video ID (`VID_*`)** ขาดจากชุด Holdout (`data/unseen_hard_negatives_v4_holdout/`, 72 ภาพ) และคง Val (`session_004`, 356 ภาพ) / Test (`session_006`, 279 ภาพ) เหมือนเดิมเพื่อเทียบอย่างยุติธรรม
+
+### 9.1 ตารางเปรียบเทียบ Run 10 vs Run 11 vs Run 12 (Post-Leakage-Audit):
+
+| ตัวชี้วัด (Metric) | Run 10 (`v2`)<br>Clean + BG | Run 11 (`v3`)<br>Pre-Aug + BG | Run 12 (`v4`)<br>Clean + Scene-Isolated HN | ผลต่าง (Run 12 vs 11) | การวิเคราะห์ทางวิศวกรรม |
+|---|:---:|:---:|:---:|:---:|---|
+| **Val Set Mask mAP50** | 93.83% | 91.49% | **95.63%** | **+4.14%** | สูงสุดบน `session_004` (`Chk4` ฟื้นจาก 66.57% → **79.96%**) |
+| **Val Set Mask mAP50-95** | 89.09% | 85.95% | **90.43%** | **+4.48%** | ขอบ Polygon Mask คมชัดขึ้นบนห้องที่ไม่เคยเห็น |
+| **Val Set Mask Precision** | 94.72% | 91.40% | **97.82%** | **+6.42%** | Precision สูงสุดบน Val |
+| **Val Set Mask Recall** | 87.10% | 80.06% | **93.24%** | **+13.18%** | Recall ฟื้นกลับมาเหนือทั้ง Run 10 และ Run 11 |
+| **Test Set Mask mAP50** | 92.43% | 93.45% | **93.73%** | **+0.28%** | ประเมินบน `session_006` (Unseen Glossy Floor) |
+| **Test Set Mask mAP50-95** | 82.82% | **84.57%** | 84.04% | -0.53% | ใกล้เคียง Run 11 บนพื้นผิวมันสะท้อนแสง |
+| **Test Set Mask Precision** | 91.53% | 90.99% | **97.32%** | **+6.33%** | ลดการทายผิดบนพื้นผิวมัน |
+| **Test Set Mask Recall** | 87.16% | **88.69%** | 84.35% | -4.34% | Trade-off จากโมเดลที่ conservative ขึ้นต่อพื้นหลัง |
+| **Chk5 (Head Fold) Test mAP50** | 61.84% | 87.34% | **88.01%** | **+0.67%** | *(หมายเหตุ: Test `Chk5` มี 15 instances)* |
+| **Unseen BG Clean Rate (0.25)** | 95.24% *(21 ภาพ)* | 59.69% *(196 ภาพ)* | **100.0%** *(93 ภาพ)* | +40.31% | 0 detections จาก 72 holdout + 21 test BG (`0` train overlap) |
+| **Unseen BG Clean Rate (0.50)** | 100.00% *(21 ภาพ)* | 68.88% *(196 ภาพ)* | **100.0%** *(93 ภาพ)* | +31.12% | หายหลอน 100% ใน scene ที่แยกขาดจาก Train |
+| **Max Negative Conf Observed** | 44.97% | 96.50% | **< 10.0%** (`0.00%` at `>=0.10`) | — | ล้างเคส `VID_20261205_155709` (`Chk1 96.50%`) หมดสิ้น |
+
+### 9.2 ข้อสรุปทางวิศวกรรมและการโปรโมตสู่ Production:
+1. **ยืนยันสมมติฐาน Data-Centric:** การตัด Roboflow pre-augmentation ออกแล้วเสริม Scene-Isolated Hard Negatives (กระดาษเปล่า + มือเปล่า) ช่วยกู้ Val mAP50 ขึ้นเป็น **95.63%** และกด False Positive บน Unseen Holdout + Test BG (93 ภาพ, `excluded_train_overlap = 0`) ลงเหลือ **0 detections** ที่ `conf >= 0.10`
+2. **Trade-off ที่ยอมรับได้:** Test Recall ลดลงจาก `88.69%` เหลือ `84.35%` แต่ Test Precision พุ่งขึ้นเป็น `97.32%` ซึ่งเหมาะกับระบบ real-time webcam ที่มี streak confirmation (`3 เฟรมติดกัน`) ที่เน้นห้ามทริกเกอร์ผิด
+3. **Production Promotion:** อัปเดต `configs/figures/crane.json` ให้ชี้ไปที่ `checkpoints/yolo_runs/origami_yolo_run12_yolo11s-seg_v4_bg/weights/best.pt` และบันทึกผลไว้ใน `docs/ORIGAMI_YOLO_RUN12_YOLO11S-SEG_V4_BG_BENCHMARK_REPORT.md` และ `docs/origami_yolo_run12_yolo11s-seg_v4_bg_metrics.json`
+
+
 
 

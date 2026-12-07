@@ -1,0 +1,86 @@
+{
+  "run_name": "origami_yolo_run12_yolo11s-seg_v4_bg",
+  "val_metrics": {
+    "box_mAP50": 95.97,
+    "box_mAP50_95": 92.98,
+    "box_precision": 98.06,
+    "box_recall": 93.56,
+    "seg_mAP50": 95.63,
+    "seg_mAP50_95": 90.43,
+    "seg_precision": 97.82,
+    "seg_recall": 93.24,
+    "per_class_seg": {
+      "Chk1": {
+        "map50": 99.5,
+        "map50_95": 99.5
+      },
+      "Chk2": {
+        "map50": 99.32,
+        "map50_95": 97.1
+      },
+      "Chk3": {
+        "map50": 98.6,
+        "map50_95": 91.9
+      },
+      "Chk4": {
+        "map50": 79.96,
+        "map50_95": 74.62
+      },
+      "Chk5": {
+        "map50": 98.88,
+        "map50_95": 93.42
+      },
+      "Chk6": {
+        "map50": 97.5,
+        "map50_95": 86.05
+      }
+    }
+  },
+  "test_metrics": {
+    "box_mAP50": 93.06,
+    "box_mAP50_95": 86.56,
+    "box_precision": 96.58,
+    "box_recall": 83.85,
+    "seg_mAP50": 93.73,
+    "seg_mAP50_95": 84.04,
+    "seg_precision": 97.32,
+    "seg_recall": 84.35,
+    "per_class_seg": {
+      "Chk1": {
+        "map50": 99.5,
+        "map50_95": 97.69
+      },
+      "Chk2": {
+        "map50": 93.76,
+        "map50_95": 81.35
+      },
+      "Chk3": {
+        "map50": 99.48,
+        "map50_95": 93.95
+      },
+      "Chk4": {
+        "map50": 93.11,
+        "map50_95": 81.32
+      },
+      "Chk5": {
+        "map50": 88.01,
+        "map50_95": 70.04
+      },
+      "Chk6": {
+        "map50": 88.5,
+        "map50_95": 79.88
+      }
+    }
+  },
+  "fp_metrics": {
+    "total_bg_images": 93,
+    "excluded_train_overlap": 0,
+    "detections_at_010": 0,
+    "detections_at_025": 0,
+    "detections_at_050": 0,
+    "max_conf_observed": 0.0,
+    "worst_false_positive": null,
+    "clean_rate_at_025": 100.0,
+    "clean_rate_at_050": 100.0
+  }
+}

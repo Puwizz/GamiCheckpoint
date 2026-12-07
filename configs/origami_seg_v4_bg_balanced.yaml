@@ -1,0 +1,14 @@
+# Origami Instance Segmentation Dataset v4 (v2 Clean + Blank-Paper & Empty-Hand Hard Negatives)
+# Balanced Zero-Leakage Session Split (Online Augmentation Only — No Roboflow Pre-Aug)
+# Train: session_001, 002, 003, 005 (1,374 clean origami) + 455 BG (1829 imgs, 24.9% BG)
+# Val:   session_004 clean daylight bedroom + 25 BG (356 imgs)
+# Test:  session_006 clean glossy floor tiles + 21 BG (279 imgs)
+# Unseen Holdout Hard-Negative Benchmark: C:/Users/admin/OneDrive/Desktop/ACS_KMUTT/GamiSenpai/data/unseen_hard_negatives_v4_holdout (72 imgs)
+
+path: C:/Users/admin/OneDrive/Desktop/ACS_KMUTT/GamiSenpai/data/origami_seg_v4_bg_balanced
+train: images/train
+val: images/val
+test: images/test
+
+nc: 6
+names: ['Chk1', 'Chk2', 'Chk3', 'Chk4', 'Chk5', 'Chk6']
