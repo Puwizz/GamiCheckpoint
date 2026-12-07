@@ -146,6 +146,18 @@ class SyntheticDetectorAdapter(DetectorAdapter):
 
 
 
+def _polygon_aspect_ratio(polygon: Optional[List[Tuple[int, int]]]) -> Optional[float]:
+    """Compute rotation-invariant short_side / long_side ratio via cv2.minAreaRect."""
+    if not polygon or len(polygon) < 3:
+        return None
+    pts = np.asarray(polygon, dtype=np.float32).reshape(-1, 2)
+    (_, _), (rw, rh), _ = cv2.minAreaRect(pts)
+    long_side = max(float(rw), float(rh))
+    if long_side <= 1e-6:
+        return None
+    return min(float(rw), float(rh)) / long_side
+
+
 class StepVerifier:
     """
     Deep domain module for step prediction and verification.
@@ -163,6 +175,8 @@ class StepVerifier:
         conf_threshold: Optional[float] = None,
         imgsz: int = 640,
         step_prior_penalty: float = 15.0,
+        step_min_confidences: Optional[Dict[str, float]] = None,
+        aspect_tiebreaker_bonus: float = 8.0,
     ):
         if conf_threshold is not None:
             self.min_confidence = round(conf_threshold * 100.0, 2) if conf_threshold <= 1.0 else round(conf_threshold, 2)
@@ -171,6 +185,12 @@ class StepVerifier:
             self.min_confidence = round(min_confidence, 2)
             self.conf_threshold = min_confidence / 100.0 if min_confidence > 1.0 else min_confidence
 
+        self.step_min_confidences: Dict[str, float] = {}
+        if step_min_confidences:
+            for cls_name, raw_thresh in step_min_confidences.items():
+                val = float(raw_thresh)
+                self.step_min_confidences[cls_name] = round(val * 100.0, 2) if val <= 1.0 else round(val, 2)
+
         self.min_top_gap = min_top_gap
         self.classes = list(classes)
         self.step_names = step_names or STEP_NAMES
@@ -178,6 +198,7 @@ class StepVerifier:
         self.detector = detector
         self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.step_prior_penalty = float(step_prior_penalty)
+        self.aspect_tiebreaker_bonus = float(aspect_tiebreaker_bonus)
 
         if self.detector is None:
             raise ValueError(
@@ -325,11 +346,28 @@ class StepVerifier:
         def _raw_pct(raw_val: float) -> float:
             return round(raw_val * 100.0 if raw_val <= 1.0 else raw_val, 2)
 
-        # Rank classes and compute top_gap using step-prior-adjusted scores (raw_pct - penalty),
+        geo_bonus: Dict[str, float] = {}
+        if self.aspect_tiebreaker_bonus > 0 and "Chk2" in class_max_conf and "Chk3" in class_max_conf:
+            primary_23 = "Chk2" if class_max_conf["Chk2"] >= class_max_conf["Chk3"] else "Chk3"
+            secondary_23 = "Chk3" if primary_23 == "Chk2" else "Chk2"
+            poly_23 = getattr(class_best_det[primary_23], "polygon", None) or getattr(
+                class_best_det[secondary_23], "polygon", None
+            )
+            aspect = _polygon_aspect_ratio(poly_23)
+            if aspect is not None:
+                if aspect <= 0.25:
+                    geo_bonus["Chk3"] = self.aspect_tiebreaker_bonus
+                elif aspect >= 0.48:
+                    geo_bonus["Chk2"] = self.aspect_tiebreaker_bonus
+
+        def _adjusted_score(cls_name: str, raw_val: float) -> float:
+            return _raw_pct(raw_val) - _prior_penalty_for_class(cls_name) + geo_bonus.get(cls_name, 0.0)
+
+        # Rank classes and compute top_gap using prior & geometric-adjusted scores,
         # while reporting raw unpenalized confidence percentages in prediction/top_predictions.
         sorted_classes = sorted(
             class_max_conf.items(),
-            key=lambda item: (_raw_pct(item[1]) - _prior_penalty_for_class(item[0]), item[1]),
+            key=lambda item: (_adjusted_score(item[0], item[1]), item[1]),
             reverse=True,
         )
         if not sorted_classes:
@@ -339,11 +377,11 @@ class StepVerifier:
         best_det = class_best_det[best_cls_name]
 
         confidence_percent = _raw_pct(best_raw_conf)
-        best_prior_adjusted = confidence_percent - _prior_penalty_for_class(best_cls_name)
+        best_prior_adjusted = _adjusted_score(best_cls_name, best_raw_conf)
 
         if len(sorted_classes) >= 2:
             runner_up_cls, runner_up_raw = sorted_classes[1]
-            runner_up_adjusted = _raw_pct(runner_up_raw) - _prior_penalty_for_class(runner_up_cls)
+            runner_up_adjusted = _adjusted_score(runner_up_cls, runner_up_raw)
             top_gap = round(best_prior_adjusted - runner_up_adjusted, 2)
         else:
             top_gap = confidence_percent
@@ -362,7 +400,16 @@ class StepVerifier:
                 "confidence": conf_pct,
             })
 
-        effective_min_conf = min(100.0, self.min_confidence + _prior_penalty_for_class(best_cls_name))
+        base_min_conf = self.step_min_confidences.get(best_cls_name, self.min_confidence)
+        effective_min_conf = min(100.0, base_min_conf + _prior_penalty_for_class(best_cls_name))
+
+        if self.aspect_tiebreaker_bonus > 0 and expected_step in (2, 3):
+            best_aspect = _polygon_aspect_ratio(getattr(best_det, "polygon", None))
+            if best_aspect is not None:
+                if expected_step == 2 and best_cls_name == "Chk3" and best_aspect > 0.28:
+                    effective_min_conf = max(effective_min_conf, 85.0)
+                elif expected_step == 3 and best_cls_name == "Chk2" and best_aspect <= 0.28:
+                    effective_min_conf = max(effective_min_conf, 85.0)
         if best_cls_name == "Chk0_NonOrigami":
             recognized = False
             recognition_reason = "non_origami"

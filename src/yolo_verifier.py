@@ -221,11 +221,20 @@ class YoloStepVerifier(StepVerifier):
         imgsz: int = 640,
         device: Optional[str] = None,
         half: Optional[bool] = None,
+        step_min_confidences: Optional[dict] = None,
     ):
+        adapter_conf = conf_threshold
+        if step_min_confidences:
+            min_step_frac = min(
+                (float(v) if float(v) <= 1.0 else float(v) / 100.0)
+                for v in step_min_confidences.values()
+            )
+            adapter_conf = min(conf_threshold, min_step_frac)
+
         adapter = YoloDetectorAdapter(
             model_path=model_path,
             classes=classes,
-            conf_threshold=conf_threshold,
+            conf_threshold=adapter_conf,
             min_area_ratio=min_area_ratio,
             device=device,
             half=half,
@@ -237,6 +246,7 @@ class YoloStepVerifier(StepVerifier):
             min_top_gap=min_top_gap,
             imgsz=imgsz,
             device=adapter.device,
+            step_min_confidences=step_min_confidences,
         )
         # Expose attributes expected by legacy callers and mock test fixtures
         self.model = adapter.model

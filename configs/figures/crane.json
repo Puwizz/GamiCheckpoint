@@ -13,6 +13,7 @@
   "icon": "crane",
   "model_path": "checkpoints/yolo_runs/origami_yolo_run12_yolo11s-seg_v4_bg/weights/best.pt",
   "conf_threshold": 0.55,
+  "min_top_gap": 12.0,
   "imgsz": 640,
   "total_steps": 6,
   "steps": [
@@ -26,7 +27,7 @@
       "reference_description": "Make a neat layered square base and show the open end clearly.",
       "video_url": "/videos/step-1.mp4",
       "fallback_image_url": "/references/step-1.jpg",
-      "min_confidence": 55
+      "min_confidence": 35
     },
     {
       "step_number": 2,
@@ -34,7 +35,7 @@
       "name_en": "Kite Folds",
       "name_th": "พับสามเหลี่ยมว่าว",
       "fold_tip": "หันด้านปลายเปิดลง แล้วพับขอบด้านข้างทั้งซ้ายและขวาเข้าไปชิดเส้นกึ่งกลาง (ทำทั้งด้านหน้าและด้านหลัง)",
-      "checkpoint_tip": "รอยพับสองข้างต้องประกบชิดเส้นกึ่งกลางพอดี ไม่เกยทับหรือห่างกันจนเกินไป",
+      "checkpoint_tip": "รอยพับสองข้างต้องประกบชิดเส้นกึ่งกลางพอดี และขยับกล้องเข้าใกล้หรือลดมุมกล้องลงเล็กน้อยให้เห็นเส้นพับตรงกลางชัดเจน",
       "reference_description": "Look for a long, flat diamond with both side edges folded to the center.",
       "video_url": "/videos/step-2.mp4",
       "fallback_image_url": "/references/step-2.jpg",
