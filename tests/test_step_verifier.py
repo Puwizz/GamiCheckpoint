@@ -456,3 +456,100 @@ def test_min_top_gap_blocks_ambiguous_chk2_vs_chk3():
     assert res.recognized is False
     assert res.recognition_reason == "ambiguous_step"
     assert res.top_gap == 8.0
+
+
+def test_aspect_ratio_tiebreaker_favors_chk3_on_narrow_polygon():
+    frame = create_bright_frame()
+    narrow_poly = [(100, 100), (240, 240), (220, 260), (80, 120)]
+    adapter = SyntheticDetectorAdapter(detections=[
+        Detection(class_name="Chk2", confidence=0.62, bbox=(80, 100, 240, 260), polygon=narrow_poly),
+        Detection(class_name="Chk3", confidence=0.60, bbox=(80, 100, 240, 260), polygon=narrow_poly),
+    ])
+    verifier = StepVerifier(
+        detector=adapter,
+        classes=("Chk1", "Chk2", "Chk3", "Chk4", "Chk5", "Chk6"),
+        conf_threshold=0.55,
+        min_top_gap=5.0,
+        aspect_tiebreaker_bonus=8.0,
+    )
+    res = verifier.verify_bgr(frame, expected_step=3)
+    assert res.recognized is True
+    assert res.prediction == "Chk3"
+    assert res.confidence == 60.0
+    assert res.top_gap == 6.0
+
+
+def test_aspect_ratio_tiebreaker_favors_chk2_on_wide_polygon():
+    frame = create_bright_frame()
+    wide_poly = [(100, 50), (220, 50), (220, 250), (100, 250)]
+    adapter = SyntheticDetectorAdapter(detections=[
+        Detection(class_name="Chk3", confidence=0.62, bbox=(100, 50, 220, 250), polygon=wide_poly),
+        Detection(class_name="Chk2", confidence=0.60, bbox=(100, 50, 220, 250), polygon=wide_poly),
+    ])
+    verifier = StepVerifier(
+        detector=adapter,
+        classes=("Chk1", "Chk2", "Chk3", "Chk4", "Chk5", "Chk6"),
+        conf_threshold=0.55,
+        min_top_gap=5.0,
+        aspect_tiebreaker_bonus=8.0,
+    )
+    res = verifier.verify_bgr(frame, expected_step=2)
+    assert res.recognized is True
+    assert res.prediction == "Chk2"
+    assert res.confidence == 60.0
+    assert res.top_gap == 6.0
+
+
+def test_aspect_ratio_tiebreaker_neutral_zone_leaves_ranking_unchanged():
+    frame = create_bright_frame()
+    neutral_poly = [(100, 50), (170, 50), (170, 250), (100, 250)]
+    adapter = SyntheticDetectorAdapter(detections=[
+        Detection(class_name="Chk2", confidence=0.62, bbox=(100, 50, 170, 250), polygon=neutral_poly),
+        Detection(class_name="Chk3", confidence=0.60, bbox=(100, 50, 170, 250), polygon=neutral_poly),
+    ])
+    verifier = StepVerifier(
+        detector=adapter,
+        classes=("Chk1", "Chk2", "Chk3", "Chk4", "Chk5", "Chk6"),
+        conf_threshold=0.55,
+        min_top_gap=12.0,
+        aspect_tiebreaker_bonus=8.0,
+    )
+    res = verifier.verify_bgr(frame, expected_step=2)
+    assert res.recognized is False
+    assert res.prediction == "Chk2"
+    assert res.recognition_reason == "ambiguous_step"
+    assert res.top_gap == 2.0
+
+
+def test_single_class_geometry_guard_blocks_wide_chk3_jump_on_step2():
+    frame = create_bright_frame()
+    wide_poly = [(100, 50), (190, 50), (190, 250), (100, 250)]
+    adapter = SyntheticDetectorAdapter(detections=[
+        Detection(class_name="Chk3", confidence=0.75, bbox=(100, 50, 190, 250), polygon=wide_poly),
+    ])
+    verifier = StepVerifier(
+        detector=adapter,
+        classes=("Chk1", "Chk2", "Chk3", "Chk4", "Chk5", "Chk6"),
+        conf_threshold=0.55,
+    )
+    res = verifier.verify_bgr(frame, expected_step=2)
+    assert res.recognized is False
+    assert res.recognition_reason == "low_confidence"
+    assert res.recognition_thresholds["min_confidence"] == 85.0
+
+
+def test_single_class_geometry_guard_blocks_narrow_chk2_slip_on_step3():
+    frame = create_bright_frame()
+    narrow_poly = [(100, 50), (140, 50), (140, 250), (100, 250)]
+    adapter = SyntheticDetectorAdapter(detections=[
+        Detection(class_name="Chk2", confidence=0.78, bbox=(100, 50, 140, 250), polygon=narrow_poly),
+    ])
+    verifier = StepVerifier(
+        detector=adapter,
+        classes=("Chk1", "Chk2", "Chk3", "Chk4", "Chk5", "Chk6"),
+        conf_threshold=0.55,
+    )
+    res = verifier.verify_bgr(frame, expected_step=3)
+    assert res.recognized is False
+    assert res.recognition_reason == "low_confidence"
+    assert res.recognition_thresholds["min_confidence"] == 85.0

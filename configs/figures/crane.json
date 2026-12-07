@@ -35,7 +35,7 @@
       "name_en": "Kite Folds",
       "name_th": "พับสามเหลี่ยมว่าว",
       "fold_tip": "หันด้านปลายเปิดลง แล้วพับขอบด้านข้างทั้งซ้ายและขวาเข้าไปชิดเส้นกึ่งกลาง (ทำทั้งด้านหน้าและด้านหลัง)",
-      "checkpoint_tip": "รอยพับสองข้างต้องประกบชิดเส้นกึ่งกลางพอดี ไม่เกยทับหรือห่างกันจนเกินไป",
+      "checkpoint_tip": "รอยพับสองข้างต้องประกบชิดเส้นกึ่งกลางพอดี และขยับกล้องเข้าใกล้หรือลดมุมกล้องลงเล็กน้อยให้เห็นเส้นพับตรงกลางชัดเจน",
       "reference_description": "Look for a long, flat diamond with both side edges folded to the center.",
       "video_url": "/videos/step-2.mp4",
       "fallback_image_url": "/references/step-2.jpg",
