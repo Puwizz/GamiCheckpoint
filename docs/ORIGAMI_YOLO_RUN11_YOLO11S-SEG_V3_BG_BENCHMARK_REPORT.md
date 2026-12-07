@@ -24,11 +24,11 @@
 
 ## 2. ผลการทดสอบการขจัด False Positive บนสิ่งรบกวน (Unseen Background Suppression)
 
-ทดสอบกับตัวอย่าง Background ที่ไม่เคยเห็นในการฝึกสอน (21 ตัวอย่าง; ตัดภาพซ้ำกับ Train ออก 0 ภาพ):
+ทดสอบกับตัวอย่าง Background ที่ไม่เคยเห็นในการฝึกสอน (196 ตัวอย่าง; ตัดภาพซ้ำกับ Train ออก 0 ภาพ):
 
-* **Clean Suppression Rate (at Conf = 0.25):** **`100.0%`**
-* **Clean Suppression Rate (at Conf = 0.50):** **`100.0%`**
-* **Max Confidence Observed บนสิ่งรบกวน:** **`15.09%`**
-* **Worst False Positive Case:** `{'image': 'bg_session_006_noon_floor_v22_f5_noon_floor.jpg', 'class': 'Chk5', 'conf': 0.1509}`
+* **Clean Suppression Rate (at Conf = 0.25):** **`59.69%`**
+* **Clean Suppression Rate (at Conf = 0.50):** **`68.88%`**
+* **Max Confidence Observed บนสิ่งรบกวน:** **`96.50%`**
+* **Worst False Positive Case:** `{'image': 'unseen_hn_VID_20261205_155709_f0120.jpg', 'class': 'Chk1', 'conf': 0.965}`
 
 > **Model Selection Note:** การเลือกโมเดล/Hyperparameter ควรอ้างอิงจาก **Val Set (`session_004`)** หรือ Cross-Validation เท่านั้น ไม่ควรเลือก Checkpoint โดยยึด Test Set (`session_006`) หาก Val Set มีประสิทธิภาพลดลง

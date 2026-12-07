@@ -31,8 +31,20 @@ frontend/node_modules/
 node_modules/
 frontend/dist/
 
-# === Documentation & Notes ===
+# === Documentation, Dev & Local Tooling ===
 docs/
 GamiSenPai_Obsidian/
 *.docx
 *.pdf
+*REVIEW_REPORT*.md
+.agents/
+.hallmark/
+.superpowers/
+.ua/
+graphify-out/
+scratch/
+runs/
+notebooks/
+tests/
+scripts/
+tools/

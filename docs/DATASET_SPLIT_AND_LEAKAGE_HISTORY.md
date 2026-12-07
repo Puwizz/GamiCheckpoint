@@ -80,7 +80,7 @@ Dataset Total: 4,707 Images (100%)
 
 ## 5. ผลการตรวจสอบ Zero-Leakage Audit (4-Stage Verification)
 
-สคริปต์ `scripts/yolo/split_roboflow_by_session.py` ได้รันการตรวจสอบทางคณิตศาสตร์อัตโนมัติบนโฟลเดอร์ `data/origami_seg_v3_balanced_split`:
+สคริปต์ `scripts/dataset/split_roboflow_by_session.py` ได้รันการตรวจสอบทางคณิตศาสตร์อัตโนมัติบนโฟลเดอร์ `data/origami_seg_v3_balanced_split`:
 
 ```text
 ============================================================
@@ -164,27 +164,32 @@ ALL AUDIT CHECKS PASSED: DATASET IS 100% CLEAN OF DATA LEAKAGE!
 
 ---
 
-## 8. ผลการทดลอง Run 11: All-Time SOTA (v3 Pre-Augmented + Backgrounds)
+## 8. ผลการทดลอง Run 11: v3 Pre-Augmented + Backgrounds (หลังแก้ไข Train-to-Benchmark Leakage)
 
-**เป้าหมาย:** เค้นขีดสุดของความแม่นยำด้วยการนำชุดข้อมูล Pre-augmented (3,296 ภาพ) มาผนวกเข้ากับ Authentic Backgrounds (352 ภาพ) ในชุด Train รวม 3,648 ภาพ โดยคงชุด Val (`session_004`) และ Test (`session_006`) ให้เป็น Clean Ground Truth ดั้งเดิม ปลอด Data Leakage 100%
+**เป้าหมาย:** ทดสอบการนำชุดข้อมูล Pre-augmented (3,296 ภาพ) มาผนวกเข้ากับ Authentic Backgrounds (352 ภาพ) ในชุด Train รวม 3,648 ภาพ โดยคงชุด Val (`session_004`) และ Test (`session_006`) ให้เป็น Clean Ground Truth ดั้งเดิม ปลอด Data Leakage 100%
 
 ### 8.1 ตารางเปรียบเทียบวิวัฒนาการ 3 ยุค (Run 9 vs Run 10 vs Run 11):
 
-| ตัวชี้วัด (Metric) | Run 9 (No BG)<br>Baseline | Run 10 (+BG)<br>v2 Clean | Run 11 (+Aug +BG)<br>v3 All-Time SOTA | ผลต่างเทียบ Run 10 | การวิเคราะห์ทางวิศวกรรม |
+| ตัวชี้วัด (Metric) | Run 9 (No BG)<br>Baseline | Run 10 (+BG)<br>v2 Clean | Run 11 (+Aug +BG)<br>v3 Balanced | ผลต่างเทียบ Run 10 | การวิเคราะห์ทางวิศวกรรม |
 |---|:---:|:---:|:---:|:---:|---|
-| **Test Set Mask mAP50** | 92.75% | 92.40% | **93.40%** | **+1.00%** | **จุดสูงสุดใหม่ (All-Time SOTA บน Unseen Floor)** |
-| **Test Set Mask mAP50-95** | 71.30% | 82.80% | **84.60%** | **+1.80%** | ขอบ Polygon Mask คมชัดที่สุด (+13.30% เหนือ Run 9) |
-| **Test Set Mask Precision** | 94.48% | 91.50% | **91.00%** | -0.50% | ความแม่นยำสูง เสถียรในห้องใหม่ |
-| **Test Set Mask Recall** | 88.10% | 87.20% | **88.70%** | **+1.50%** | ความไวในการตรวจพบกระดาษสูงขึ้น |
-| **Chk5 (Head Fold) Test mAP50** | 81.52% | 77.20% | **87.40%** | **+10.20%** | **ปลดล็อกสเต็ปพับหัวนกที่ยากที่สุดได้อย่างก้าวกระโดด** |
-| **Clean Suppression Rate (0.25)** | 0% (หลอน) | 100.00% | **100.00%** | 0.00% | 0 False Detections จาก 217 ตัวอย่างสิ่งรบกวน |
-| **Clean Suppression Rate (0.50)** | 0% (หลอน) | 100.00% | **100.00%** | 0.00% | 0 False Detections ที่เกณฑ์แอปพลิเคชัน (55%) |
-| **Max Negative Conf Observed** | 88.00% | 10.39% | **15.04%** | +4.65% | ถูกกดไว้ต่ำกว่า 15.04% (ต่ำกว่าเกณฑ์ 55% มาก) |
+| **Val Set Mask mAP50** | **95.44%** | 93.82% | **91.49%** | -2.33% | ประเมินบน `session_004` (Chk4 ลดลงเหลือ 66.57%) |
+| **Val Set Mask mAP50-95** | 76.50% | **89.13%** | **85.95%** | -3.18% | ขอบ Polygon Mask บน Unseen Bedroom |
+| **Val Set Mask Recall** | **94.06%** | 87.10% | **80.06%** | -7.04% | Recall บน Val ลดลงเมื่อเทียบ Run 10 |
+| **Test Set Mask mAP50** | 92.75% | 92.40% | **93.45%** | **+1.05%** | ประเมินบน `session_006` (Unseen Glossy Floor) |
+| **Test Set Mask mAP50-95** | 71.30% | 82.80% | **84.57%** | **+1.77%** | ขอบ Polygon Mask บนพื้นผิวมันสะท้อนแสง |
+| **Test Set Mask Precision** | **94.48%** | 91.50% | **90.99%** | -0.51% | Precision บนห้องที่ไม่เคยเห็นมาก่อน |
+| **Test Set Mask Recall** | 88.10% | 87.20% | **88.69%** | **+1.49%** | ความไวในการตรวจพบกระดาษบน Test |
+| **Chk5 (Head Fold) Test mAP50** | 81.52% | 77.20% | **87.34%** | **+10.14%** | ดีขึ้นบน Test `Chk5` (หมายเหตุ: Test `Chk5` มี 25 instances) |
+| **Clean Suppression Rate (0.25)** | 0% (หลอน) | 100.00%* | **59.69%** | — | 79 / 196 ภาพ Unseen Hard Negatives ยังเกิด detection |
+| **Clean Suppression Rate (0.50)** | 0% (หลอน) | 100.00%* | **68.88%** | — | 61 / 196 ภาพ Unseen Hard Negatives เกิน 50% |
+| **Max Negative Conf Observed** | 88.00% | 10.39%* | **96.50%** | — | Worst case: `Chk1` บนกระดาษเปล่าที่ยังไม่เคยเห็น |
+
+*\*หมายเหตุ: ตัวเลข Hard-Negative Suppression ของ Run 10 ในรายงานเดิมวัดก่อนการแยกชุด Unseen Hard Negatives หลังแก้ไข Train-to-Benchmark Leakage สำหรับ Run 11 วัดผลบน Unseen Hard Negatives 196 ภาพ (0 ภาพซ้ำกับ Train) ตามรายงาน `docs/ORIGAMI_YOLO_RUN11_YOLO11S-SEG_V3_BG_BENCHMARK_REPORT.md`*
 
 ### 8.2 ข้อสรุปทางวิทยาศาสตร์:
-1. **Pre-Augmentation ช่วยแก้สเต็ปยาก (Chk5):** การมีข้อมูล Pre-augmented หลากหลายมุมมอง ช่วยให้สเต็ปที่ยากที่สุดอย่าง Chk5 (หัวนกและปีก) พุ่งจาก 77.2% เป็น **87.40% (+10.2%)**
-2. **ไม่เสียคุณสมบัติการขจัด False Positive:** สติ๊กเกอร์สีขาวบนโน้ตบุ๊กและสิ่งของในห้องยังคงมี Clean Suppression Rate **100.00%** ปราศจากการทริกเกอร์หลอน
-3. **RUN 11 กลายเป็นโมเดลที่ทรงพลังและแม่นยำที่สุดในประวัติศาสตร์ของโปรเจกต์ GamiSenpai**
+1. **Test vs Val Trade-off:** แม้ Test Set (`session_006`) จะได้ Mask mAP50 สูงขึ้นเป็น **93.45%** และ `Chk5` (25 instances) เพิ่มเป็น **87.34%** แต่ Val Set (`session_004`) ลดลงเหลือ **91.49%** (Recall ลดลง -7.04% และ `Chk4` เหลือ 66.57%) จึงไม่ควรเลือก Checkpoint โดยยึดผล Test Set เพียงอย่างเดียว
+2. **ข้อจำกัดด้าน Unseen Hard Negatives:** หลังล้าง Train-to-Benchmark Leakage ออก พบว่าโมเดล Run 11 ยังคงเกิด False Positive บนกระดาษเปล่าและพื้นหลังที่ไม่เคยเห็น (`Clean Rate 68.88%` ที่ `conf=0.50`, Max Conf `96.50%`)
+3. **แนวทางแก้ไขในขั้นถัดไป (v4 / Run 12):** นำบทเรียนนี้ไปสร้าง Dataset v4 ที่เพิ่ม Unseen Blank-Paper & Empty-Hand Hard Negatives แบบแยก Scene ชัดเจนระหว่าง Train และ Holdout Benchmark
 
 
 
