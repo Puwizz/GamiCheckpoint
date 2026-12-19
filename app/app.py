@@ -1,19 +1,45 @@
 import io
+import logging
 import os
 import sys
+import threading
+import time
+import uuid
 from typing import Optional
 import torch
 from PIL import Image, UnidentifiedImageError
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, File, UploadFile, Query, Path, HTTPException
+from fastapi import FastAPI, File, UploadFile, Query, Path, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-sys.path.append(os.path.join(os.path.dirname(__file__), "..", "src"))
+_SRC_DIR = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "src"))
+if _SRC_DIR not in sys.path:
+    sys.path.append(_SRC_DIR)
 from figure_registry import registry
+from inference import StepVerifier
 from step_config import STEP_CLASSES
+
+
+def _configure_logging() -> logging.Logger:
+    level_name = os.environ.get("LOG_LEVEL", "INFO").upper()
+    level = getattr(logging, level_name, logging.INFO)
+    pkg_logger = logging.getLogger("gamisenpai")
+    pkg_logger.setLevel(level)
+    if not logging.getLogger().handlers and not pkg_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+        pkg_logger.addHandler(handler)
+    return logging.getLogger("gamisenpai.api")
+
+
+logger = _configure_logging()
+
+
+class InvalidImageError(ValueError):
+    """Raised when uploaded image bytes cannot be decoded into a valid image."""
 
 BASE_DIR = os.path.dirname(__file__)
 STATIC_DIR = os.path.join(BASE_DIR, "..", "frontend", "dist")
@@ -29,10 +55,20 @@ class AppState:
         self.registry = registry
         self.verifiers = {}
         self.default_classes = list(STEP_CLASSES)
+        self._locks_guard = threading.Lock()
+        self._verifier_locks: dict[str, threading.Lock] = {}
+
+    def get_verifier_lock(self, figure_id: str) -> threading.Lock:
+        with self._locks_guard:
+            lock = self._verifier_locks.get(figure_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._verifier_locks[figure_id] = lock
+            return lock
 
     def load(self):
         self.registry.load()
-        print(f"[INFO] Loaded {len(self.registry)} origami figure specifications: {list(self.registry.keys())}")
+        logger.info("Loaded %d origami figure specifications: %s", len(self.registry), list(self.registry.keys()))
         for figure_id, fig_config in self.registry.items():
             if fig_config.get("status") == "available":
                 try:
@@ -40,7 +76,7 @@ class AppState:
                     if verifier is not None:
                         self.verifiers[figure_id] = verifier
                 except Exception as e:
-                    print(f"[ERROR] Failed to initialize verifier for available figure '{figure_id}': {e}")
+                    logger.error("Failed to initialize verifier for available figure '%s': %s", figure_id, e)
                     self.verifiers[figure_id] = None
 
     def get_verifier(self, figure_id: str):
@@ -51,7 +87,7 @@ class AppState:
                     if v is not None:
                         self.verifiers[figure_id] = v
                 except Exception as e:
-                    print(f"[ERROR] Failed to dynamically load verifier for figure '{figure_id}': {e}")
+                    logger.error("Failed to dynamically load verifier for figure '%s': %s", figure_id, e)
         return self.verifiers.get(figure_id)
 
     def get_classes(self, figure_id: str):
@@ -99,8 +135,14 @@ app.add_middleware(
 
 
 @app.middleware("http")
-async def add_no_cache_headers(request, call_next):
+async def request_context_middleware(request: Request, call_next):
+    request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
+    request.state.request_id = request_id
+    start = time.perf_counter()
     response = await call_next(request)
+    elapsed_ms = (time.perf_counter() - start) * 1000.0
+    response.headers["X-Request-ID"] = request_id
+    response.headers["X-Process-Time-Ms"] = f"{elapsed_ms:.2f}"
     if request.url.path in ("/", "/index.html") or request.url.path.endswith(".html"):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
@@ -150,7 +192,10 @@ async def get_figure_detail(
 
 @app.get("/api/health")
 async def health_check():
-    default_figure = "crane"
+    default_figure = next(
+        (fid for fid, cfg in state.registry.items() if cfg.get("status") == "available"),
+        "crane",
+    )
     verifier_ready = state.get_verifier(default_figure) is not None
     registry_ready = len(state.registry) > 0
     is_healthy = verifier_ready and registry_ready
@@ -181,10 +226,12 @@ async def model_info(
 
 @app.post("/api/predict")
 async def predict_frame(
+    request: Request,
     file: UploadFile = File(...),
     figure: str = Query("crane", pattern=r"^[a-z0-9_-]{1,64}$", description="Target origami figure ID"),
     expected_step: Optional[int] = Query(None, ge=1, le=20, description="Current step number expected by the session"),
 ):
+    request_id = getattr(request.state, "request_id", uuid.uuid4().hex[:12])
     fig_config = state.registry.get(figure)
     if not fig_config:
         return make_error_response(status_code=404, detail=f"Origami figure '{figure}' does not exist.")
@@ -232,25 +279,54 @@ async def predict_frame(
     if not target_verifier:
         return make_error_response(status_code=503, detail=f"Model for '{figure}' is not loaded yet.")
 
-    try:
-        with Image.open(io.BytesIO(contents)) as img:
-            img.verify()
-    except (UnidentifiedImageError, ValueError, OSError, SyntaxError) as e:
-        return make_error_response(status_code=400, detail=f"Invalid image format: {str(e)}")
+    def _execute_verifier(verifier, image_bytes, exp_step, verifier_lock):
+        decode_start = time.perf_counter()
+        try:
+            with Image.open(io.BytesIO(image_bytes)) as img:
+                decoded_image = img.convert("RGB")
+        except (UnidentifiedImageError, ValueError, OSError, SyntaxError) as exc:
+            raise InvalidImageError(f"Invalid image format: {exc}") from exc
+        decode_ms = (time.perf_counter() - decode_start) * 1000.0
 
-    def _execute_verifier(verifier, image_bytes, exp_step):
-        if exp_step is not None:
-            try:
-                return verifier.verify_bytes(image_bytes, expected_step=exp_step)
-            except TypeError:
-                return verifier.verify_bytes(image_bytes)
-        return verifier.verify_bytes(image_bytes)
+        infer_start = time.perf_counter()
+        with verifier_lock:
+            if isinstance(verifier, StepVerifier):
+                result = verifier.verify_pil(decoded_image, expected_step=exp_step)
+            elif exp_step is not None:
+                try:
+                    result = verifier.verify_bytes(image_bytes, expected_step=exp_step)
+                except TypeError:
+                    result = verifier.verify_bytes(image_bytes)
+            else:
+                result = verifier.verify_bytes(image_bytes)
+        infer_ms = (time.perf_counter() - infer_start) * 1000.0
+        return result, decode_ms, infer_ms
 
     try:
-        result = await run_in_threadpool(_execute_verifier, target_verifier, contents, expected_step)
-        return result.to_dict()
-    except Exception as e:
-        print(f"[ERROR] Inference failure for figure '{figure}': {e}", file=sys.stderr)
+        result, decode_ms, infer_ms = await run_in_threadpool(
+            _execute_verifier,
+            target_verifier,
+            contents,
+            expected_step,
+            state.get_verifier_lock(figure),
+        )
+        payload = result.to_dict()
+        logger.info(
+            "predict_complete request_id=%s figure=%s expected_step=%s recognized=%s step=%s decode_ms=%.2f inference_ms=%.2f",
+            request_id,
+            figure,
+            expected_step,
+            payload.get("recognized"),
+            payload.get("step"),
+            decode_ms,
+            infer_ms,
+        )
+        return payload
+    except InvalidImageError as e:
+        logger.warning("predict_invalid_image request_id=%s figure=%s error=%s", request_id, figure, e)
+        return make_error_response(status_code=400, detail=str(e))
+    except Exception:
+        logger.exception("predict_failed request_id=%s figure=%s", request_id, figure)
         return make_error_response(
             status_code=500,
             detail="Internal inference error occurred while processing the frame.",
@@ -263,4 +339,4 @@ if os.path.exists(VIDEOS_DIR):
 if os.path.exists(STATIC_DIR):
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
 else:
-    print(f"[WARNING] Static directory {STATIC_DIR} not found. Build frontend first!")
+    logger.warning("Static directory %s not found. Build frontend first!", STATIC_DIR)
