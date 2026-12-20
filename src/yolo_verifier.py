@@ -5,6 +5,8 @@ Provides the YoloDetectorAdapter satisfying the internal DetectorAdapter seam,
 and YoloStepVerifier subclassing the unified StepVerifier domain module.
 """
 
+import logging
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
@@ -21,6 +23,8 @@ from inference import (
     VerificationResult,
 )
 from step_config import STEP_NAMES, step_number
+
+logger = logging.getLogger("gamisenpai.yolo")
 
 
 class YoloDetectorAdapter(DetectorAdapter):
@@ -44,6 +48,7 @@ class YoloDetectorAdapter(DetectorAdapter):
         self.classes = list(classes)
         self.conf_threshold = conf_threshold
         self.min_area_ratio = min_area_ratio
+        self._predict_lock = threading.Lock()
 
         if device is None:
             self.device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -58,7 +63,7 @@ class YoloDetectorAdapter(DetectorAdapter):
                 self.model.half()
                 self.is_half = True
             except Exception as e:
-                print(f"[WARN] Failed to enable FP16 half precision on GPU: {e}")
+                logger.warning("Failed to enable FP16 half precision on GPU: %s", e)
                 self.is_half = False
 
     @staticmethod
@@ -132,8 +137,8 @@ class YoloDetectorAdapter(DetectorAdapter):
                                 (int(round(float(p[0][0]))), int(round(float(p[0][1]))))
                                 for p in approx
                             ]
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Polygon mask refinement failed; falling back to raw polygon: %s", exc)
 
         # Case 2: Fallback to raw polygon coordinates (e.g. from masks.xy or mock test fixtures)
         if raw_poly is not None and len(raw_poly) >= 3:
@@ -157,15 +162,16 @@ class YoloDetectorAdapter(DetectorAdapter):
     def detect(self, frame_bgr: np.ndarray, imgsz: int = 640) -> List[Detection]:
         """Execute YOLO inference and map detections into canonical Detection dataclasses."""
         detect_conf = max(0.25, self.conf_threshold - 0.15)
-        results = self.model.predict(
-            frame_bgr,
-            conf=detect_conf,
-            imgsz=imgsz,
-            device=self.device,
-            half=self.is_half,
-            retina_masks=True,
-            verbose=False,
-        )
+        with self._predict_lock:
+            results = self.model.predict(
+                frame_bgr,
+                conf=detect_conf,
+                imgsz=imgsz,
+                device=self.device,
+                half=self.is_half,
+                retina_masks=True,
+                verbose=False,
+            )
         boxes = results[0].boxes if len(results) > 0 else None
         if boxes is None or len(boxes) == 0:
             return []

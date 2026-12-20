@@ -10,8 +10,12 @@ Centralizes all origami figure catalog specifications and verifier dispatch:
 
 import glob
 import json
+import logging
 import os
+import threading
 from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+logger = logging.getLogger("gamisenpai.registry")
 
 
 class FigureRegistry:
@@ -35,30 +39,32 @@ class FigureRegistry:
 
         self._registry: Dict[str, Dict[str, Any]] = {}
         self._verifiers: Dict[str, Any] = {}
+        self._lock = threading.RLock()
 
     def load(self, force_reload: bool = False) -> Dict[str, Dict[str, Any]]:
         """Load all figure JSON definitions from disk with in-memory caching."""
-        if self._registry and not force_reload:
+        with self._lock:
+            if self._registry and not force_reload:
+                return self._registry
+
+            registry = {}
+            if os.path.exists(self.configs_dir):
+                pattern = os.path.join(self.configs_dir, "*.json")
+                for filepath in sorted(glob.glob(pattern)):
+                    try:
+                        with open(filepath, "r", encoding="utf-8") as f:
+                            data = json.load(f)
+                            fig_id = data.get("id")
+                            if fig_id:
+                                registry[fig_id] = data
+                    except Exception as e:
+                        logger.warning("Failed to load figure config %s: %s", filepath, e)
+
+            self._registry = registry
+            if force_reload:
+                self.clear_verifiers()
+
             return self._registry
-
-        registry = {}
-        if os.path.exists(self.configs_dir):
-            pattern = os.path.join(self.configs_dir, "*.json")
-            for filepath in sorted(glob.glob(pattern)):
-                try:
-                    with open(filepath, "r", encoding="utf-8") as f:
-                        data = json.load(f)
-                        fig_id = data.get("id")
-                        if fig_id:
-                            registry[fig_id] = data
-                except Exception as e:
-                    print(f"[WARN] Failed to load figure config {filepath}: {e}")
-
-        self._registry = registry
-        if force_reload:
-            self.clear_verifiers()
-
-        return self._registry
 
     def list_summaries(self, force_reload: bool = False) -> List[Dict[str, Any]]:
         """
@@ -165,50 +171,52 @@ class FigureRegistry:
 
     def clear_verifiers(self) -> None:
         """Clear all cached verifier instances."""
-        self._verifiers.clear()
+        with self._lock:
+            self._verifiers.clear()
 
     def get_verifier(self, figure_id: str, device: Optional[str] = None) -> Optional[Any]:
         """
         Get or initialize the cached StepVerifier for the requested figure.
         Returns None if the figure is unknown or has no model available.
         """
-        if figure_id in self._verifiers:
-            return self._verifiers[figure_id]
+        with self._lock:
+            if figure_id in self._verifiers:
+                return self._verifiers[figure_id]
 
-        fig = self.get(figure_id)
-        if not fig or fig.get("status") != "available":
-            return None
+            fig = self.get(figure_id)
+            if not fig or fig.get("status") != "available":
+                return None
 
-        model_path = self.resolve_model_path(figure_id)
-        if not model_path or not os.path.exists(model_path):
-            print(f"[WARN] Figure '{figure_id}' model checkpoint not found at: {model_path}")
-            return None
+            model_path = self.resolve_model_path(figure_id)
+            if not model_path or not os.path.exists(model_path):
+                logger.warning("Figure '%s' model checkpoint not found at: %s", figure_id, model_path)
+                return None
 
-        classes = tuple(self.get_classes(figure_id))
-        conf_threshold = float(fig.get("conf_threshold", 0.55))
-        min_top_gap = float(fig.get("min_top_gap", 8.0))
-        step_min_confidences = self.get_step_min_confidences(figure_id)
-        imgsz = int(fig.get("imgsz", 640))
-        try:
-            if model_path.endswith(".pt"):
-                from yolo_verifier import YoloStepVerifier
-                verifier = YoloStepVerifier(
-                    model_path=model_path,
-                    classes=classes,
-                    conf_threshold=conf_threshold,
-                    min_top_gap=min_top_gap,
-                    step_min_confidences=step_min_confidences or None,
-                    imgsz=imgsz,
-                    device=device,
-                )
-                self._verifiers[figure_id] = verifier
-                return verifier
+            classes = tuple(self.get_classes(figure_id))
+            conf_threshold = float(fig.get("conf_threshold", 0.55))
+            min_top_gap = float(fig.get("min_top_gap", 8.0))
+            step_min_confidences = self.get_step_min_confidences(figure_id)
+            imgsz = int(fig.get("imgsz", 640))
+            try:
+                if model_path.endswith(".pt"):
+                    from yolo_verifier import YoloStepVerifier
+                    verifier = YoloStepVerifier(
+                        model_path=model_path,
+                        classes=classes,
+                        conf_threshold=conf_threshold,
+                        min_top_gap=min_top_gap,
+                        step_min_confidences=step_min_confidences or None,
+                        imgsz=imgsz,
+                        device=device,
+                    )
+                    self._verifiers[figure_id] = verifier
+                    return verifier
 
-            print(f"[WARN] Figure '{figure_id}' model_path has unsupported format (expected .pt): {model_path}")
-            return None
-        except Exception as e:
-            print(f"[ERROR] Failed to initialize verifier for '{figure_id}' from '{model_path}': {e}")
-            return None
+                logger.warning("Figure '%s' model_path has unsupported format (expected .pt): %s", figure_id, model_path)
+                return None
+            except Exception as e:
+                logger.error("Failed to initialize verifier for '%s' from '%s': %s", figure_id, model_path, e)
+                return None
 
     # Mapping protocol methods for transparent dict compatibility
     def __contains__(self, item: str) -> bool:

@@ -25,7 +25,9 @@ env/
 *.env
 
 # === AI Agents, Scratch & Local Tooling ===
-.agents/
+.agents/*
+!.agents/hooks.json
+!.agents/hooks/
 .claude/
 .gemini/
 .hallmark/

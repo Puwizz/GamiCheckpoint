@@ -2,12 +2,19 @@
 tests/test_api_endpoints.py
 Unit tests for FastAPI endpoints: registry caching, validation, error handling, and security.
 """
+from concurrent.futures import ThreadPoolExecutor
+import logging
+import threading
+import time
 from unittest.mock import MagicMock
 import cv2
 from fastapi.testclient import TestClient
 import numpy as np
+from PIL import Image
 import pytest
 import app.app as app_module
+from inference import StepVerifier, SyntheticDetectorAdapter
+from yolo_verifier import YoloDetectorAdapter
 
 
 def create_test_image_bytes():
@@ -410,6 +417,224 @@ def test_predict_forwards_expected_step_query_param(client, monkeypatch):
     assert response.status_code == 200
     assert captured["expected_step"] == 3
     assert "Still showing Step 2" in response.json()["coaching_hint"]
+
+
+def test_predict_response_includes_request_id_and_process_time_headers(client, monkeypatch):
+    mock_verifier = MagicMock()
+    mock_res = MagicMock()
+    mock_res.to_dict.return_value = {"frame_ready": True, "recognized": True, "step": "Chk1"}
+    mock_verifier.verify_bytes.return_value = mock_res
+    monkeypatch.setattr(app_module.state, "get_verifier", lambda fig: mock_verifier)
+
+    dummy_img = create_test_image_bytes()
+    response_auto = client.post(
+        "/api/predict?figure=crane",
+        files={"file": ("frame.jpg", dummy_img, "image/jpeg")},
+    )
+    assert response_auto.status_code == 200
+    assert response_auto.headers.get("X-Request-ID")
+    assert float(response_auto.headers["X-Process-Time-Ms"]) >= 0.0
+
+    response_custom = client.post(
+        "/api/predict?figure=crane",
+        headers={"X-Request-ID": "trace-abc-123"},
+        files={"file": ("frame.jpg", dummy_img, "image/jpeg")},
+    )
+    assert response_custom.status_code == 200
+    assert response_custom.headers.get("X-Request-ID") == "trace-abc-123"
+
+
+def test_predict_concurrent_requests_serialized_per_figure(client, monkeypatch):
+    counter_lock = threading.Lock()
+    tracker = {"active": 0, "max_active": 0}
+
+    class SlowVerifier:
+        def verify_bytes(self, contents, expected_step=None):
+            with counter_lock:
+                tracker["active"] += 1
+                if tracker["active"] > tracker["max_active"]:
+                    tracker["max_active"] = tracker["active"]
+            time.sleep(0.05)
+            with counter_lock:
+                tracker["active"] -= 1
+            res = MagicMock()
+            res.to_dict.return_value = {"frame_ready": True, "recognized": True, "step": "Chk1"}
+            return res
+
+    monkeypatch.setattr(app_module.state, "get_verifier", lambda fig: SlowVerifier())
+    dummy_img = create_test_image_bytes()
+
+    def send_once(_idx):
+        return client.post(
+            "/api/predict?figure=crane",
+            files={"file": ("frame.jpg", dummy_img, "image/jpeg")},
+        ).status_code
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        statuses = list(pool.map(send_once, range(4)))
+
+    assert statuses == [200, 200, 200, 200]
+    assert tracker["max_active"] == 1
+
+
+def test_predict_single_decode_uses_verify_pil_for_step_verifier(client, monkeypatch):
+    verifier = StepVerifier(
+        detector=SyntheticDetectorAdapter(),
+        classes=("Chk1", "Chk2", "Chk3", "Chk4", "Chk5", "Chk6"),
+    )
+    monkeypatch.setattr(app_module.state, "get_verifier", lambda fig: verifier)
+
+    orig_open = Image.open
+    open_calls = {"count": 0}
+
+    def counting_open(*args, **kwargs):
+        open_calls["count"] += 1
+        return orig_open(*args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", counting_open)
+
+    img = np.full((120, 120, 3), 210, dtype=np.uint8)
+    cv2.rectangle(img, (20, 20), (100, 100), (40, 40, 40), thickness=-1)
+    _, buf = cv2.imencode(".jpg", img)
+
+    response = client.post(
+        "/api/predict?figure=crane",
+        files={"file": ("frame.jpg", buf.tobytes(), "image/jpeg")},
+    )
+    assert response.status_code == 200
+    assert response.json()["frame_ready"] is True
+    assert open_calls["count"] == 1
+
+
+def test_predict_corrupted_image_does_not_invoke_verifier(client, monkeypatch):
+    mock_verifier = MagicMock()
+    monkeypatch.setattr(app_module.state, "get_verifier", lambda fig: mock_verifier)
+
+    response = client.post(
+        "/api/predict?figure=crane",
+        files={"file": ("corrupt.jpg", b"not_a_real_jpeg_payload", "image/jpeg")},
+    )
+    assert response.status_code == 400
+    assert "invalid image format" in response.json()["error"].lower()
+    mock_verifier.verify_bytes.assert_not_called()
+    mock_verifier.verify_pil.assert_not_called()
+
+
+def test_yolo_refine_polygon_logs_warning_on_fallback(caplog):
+    frame_bgr = np.full((120, 120, 3), 200, dtype=np.uint8)
+    raw_poly = [(10, 10), (90, 10), (90, 90), (10, 90)]
+    bad_mask = np.array([object()], dtype=object)
+
+    with caplog.at_level(logging.WARNING, logger="gamisenpai.yolo"):
+        poly = YoloDetectorAdapter._refine_polygon(raw_poly, bad_mask, frame_bgr, [10, 10, 90, 90])
+
+    assert poly == raw_poly
+    assert any("Polygon mask refinement failed" in rec.message for rec in caplog.records)
+
+
+def test_predict_rejects_invalid_request_id_header_and_regenerates(client, monkeypatch):
+    mock_verifier = MagicMock()
+    mock_res = MagicMock()
+    mock_res.to_dict.return_value = {"frame_ready": True, "recognized": True, "step": "Chk1"}
+    mock_verifier.verify_bytes.return_value = mock_res
+    monkeypatch.setattr(app_module.state, "get_verifier", lambda fig: mock_verifier)
+    dummy_img = create_test_image_bytes()
+
+    injected = "x figure=crane recognized=True step=Chk6"
+    res_injected = client.post(
+        "/api/predict?figure=crane",
+        headers={"X-Request-ID": injected},
+        files={"file": ("frame.jpg", dummy_img, "image/jpeg")},
+    )
+    assert res_injected.status_code == 200
+    generated_id = res_injected.headers.get("X-Request-ID", "")
+    assert generated_id != injected
+    assert app_module.REQUEST_ID_PATTERN.fullmatch(generated_id)
+
+    too_long = "a" * 65
+    res_long = client.post(
+        "/api/predict?figure=crane",
+        headers={"X-Request-ID": too_long},
+        files={"file": ("frame.jpg", dummy_img, "image/jpeg")},
+    )
+    assert res_long.status_code == 200
+    regenerated_id = res_long.headers.get("X-Request-ID", "")
+    assert regenerated_id != too_long
+    assert app_module.REQUEST_ID_PATTERN.fullmatch(regenerated_id)
+
+
+def test_predict_truncated_image_returns_400(client, monkeypatch):
+    mock_verifier = MagicMock()
+    monkeypatch.setattr(app_module.state, "get_verifier", lambda fig: mock_verifier)
+    full_jpeg = create_test_image_bytes()
+    truncated = full_jpeg[: max(1, len(full_jpeg) // 2)]
+
+    response = client.post(
+        "/api/predict?figure=crane",
+        files={"file": ("truncated.jpg", truncated, "image/jpeg")},
+    )
+    assert response.status_code == 400
+    assert "invalid image format" in response.json()["error"].lower()
+    mock_verifier.verify_bytes.assert_not_called()
+    mock_verifier.verify_pil.assert_not_called()
+
+
+def test_predict_decompression_bomb_returns_400(client, monkeypatch):
+    mock_verifier = MagicMock()
+    monkeypatch.setattr(app_module.state, "get_verifier", lambda fig: mock_verifier)
+
+    def raise_bomb(*args, **kwargs):
+        raise Image.DecompressionBombError("bomb")
+
+    monkeypatch.setattr(Image, "open", raise_bomb)
+
+    response = client.post(
+        "/api/predict?figure=crane",
+        files={"file": ("bomb.png", b"fake_png_bytes", "image/png")},
+    )
+    assert response.status_code == 400
+    assert "invalid image format" in response.json()["error"].lower()
+    mock_verifier.verify_bytes.assert_not_called()
+    mock_verifier.verify_pil.assert_not_called()
+
+
+def test_predict_oversized_resolution_returns_400(client, monkeypatch):
+    mock_verifier = MagicMock()
+    monkeypatch.setattr(app_module.state, "get_verifier", lambda fig: mock_verifier)
+    monkeypatch.setattr(app_module, "MAX_IMAGE_PIXELS", 100)
+    dummy_img = create_test_image_bytes()
+
+    response = client.post(
+        "/api/predict?figure=crane",
+        files={"file": ("huge.jpg", dummy_img, "image/jpeg")},
+    )
+    assert response.status_code == 400
+    assert "exceeds maximum allowed" in response.json()["error"].lower()
+    mock_verifier.verify_bytes.assert_not_called()
+    mock_verifier.verify_pil.assert_not_called()
+
+
+def test_predict_lock_timeout_returns_503_with_retry_after(client, monkeypatch):
+    mock_verifier = MagicMock()
+    monkeypatch.setattr(app_module.state, "get_verifier", lambda fig: mock_verifier)
+    monkeypatch.setattr(app_module, "INFERENCE_LOCK_TIMEOUT_SECONDS", 0.02)
+    dummy_img = create_test_image_bytes()
+
+    lock = app_module.state.get_verifier_lock("crane")
+    assert lock.acquire(timeout=1.0)
+    try:
+        response = client.post(
+            "/api/predict?figure=crane",
+            files={"file": ("frame.jpg", dummy_img, "image/jpeg")},
+        )
+    finally:
+        lock.release()
+
+    assert response.status_code == 503
+    assert response.headers.get("Retry-After") == "1"
+    assert "busy" in response.json()["error"].lower()
+    mock_verifier.verify_bytes.assert_not_called()
+    mock_verifier.verify_pil.assert_not_called()
 
 
 

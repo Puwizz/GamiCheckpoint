@@ -493,5 +493,6 @@ class StepVerifier:
 
     def verify_bytes(self, contents: bytes, expected_step: Optional[int] = None) -> VerificationResult:
         """Verify raw image bytes (e.g. from HTTP upload)."""
-        image = Image.open(io.BytesIO(contents)).convert("RGB")
+        with Image.open(io.BytesIO(contents)) as img:
+            image = img.convert("RGB")
         return self.verify_pil(image, expected_step=expected_step)

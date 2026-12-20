@@ -1,0 +1,30 @@
+{
+  "block-env-read": {
+    "PreToolUse": [
+      {
+        "matcher": "read_file|view_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python hooks/block_env_read.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "block-code-comments": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python hooks/block_code_comments.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
