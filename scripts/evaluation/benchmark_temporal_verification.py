@@ -23,6 +23,7 @@ if str(SRC_DIR) not in sys.path:
 
 from scripts.evaluation.analyze_run_errors import CLASS_NAMES, parse_yolo_seg_label
 from scripts.path_utils import load_dataset_root_from_yaml, resolve_project_path
+from inference import Detection, DetectorAdapter, StepVerifier
 from yolo_verifier import YoloStepVerifier
 
 DEFAULT_FIGURE_CFG = "configs/figures/crane.json"
@@ -30,15 +31,43 @@ DEFAULT_DATA = "configs/origami_seg_v4_bg_balanced.yaml"
 DEFAULT_HOLDOUT = "data/unseen_hard_negatives_v4_holdout"
 
 
+class _CachedDetectorAdapter(DetectorAdapter):
+    adapter_name = "cached_yolo_detection"
+    fusion_mode = "yolo-native"
+
+    def __init__(self, detections: List[Detection]):
+        self._detections = detections
+
+    def detect(self, frame_bgr: np.ndarray, imgsz: int = 640) -> List[Detection]:
+        return list(self._detections)
+
+
 def extract_clip_and_frame_key(filename: str) -> Tuple[str, int]:
     """Group frames into chronological recording clips without cross-clip mixing."""
     stem = Path(filename).stem
     vid_match = re.search(r"(VID_\d{8}_\d{6})", stem)
     frame_match = re.search(r"_f(\d+)", stem)
+    seq_match = re.search(r"__(\d+)__", stem)
+    ts_ms_match = re.search(r"(\d{8})_(\d{6})_(\d{3})$", stem)
+
     if vid_match:
         clip_id = vid_match.group(1)
         if frame_match:
             return clip_id, int(frame_match.group(1))
+        if seq_match:
+            return clip_id, int(seq_match.group(1))
+        if ts_ms_match:
+            return clip_id, int(f"{ts_ms_match.group(2)}{ts_ms_match.group(3)}")
+        trailing_match = re.search(r"_(\d+)$", stem)
+        return clip_id, int(trailing_match.group(1)) if trailing_match else 0
+
+    hn_match = re.search(r"(HnVideoEditor_\d{4}_\d{2}_\d{2}_\d+)", stem)
+    if hn_match:
+        clip_id = hn_match.group(1)
+        if seq_match:
+            return clip_id, int(seq_match.group(1))
+        if ts_ms_match:
+            return clip_id, int(f"{ts_ms_match.group(2)}{ts_ms_match.group(3)}")
         trailing_match = re.search(r"_(\d+)$", stem)
         return clip_id, int(trailing_match.group(1)) if trailing_match else 0
 
@@ -91,8 +120,9 @@ def summarize_temporal_metrics(
     positive_results: List[dict],
     negative_results: List[dict],
     fps_estimate: float = 5.0,
+    min_frames_for_eligibility: Optional[int] = None,
 ) -> dict:
-    """Aggregate clip-level Step Verification Accuracy, FAR, FRR, and Verification Delay."""
+    """Aggregate clip-level Accuracy, FAR, FRR, eligible-clip FRR/FAR, and Verification Delay."""
     pos_total = len(positive_results)
     neg_total = len(negative_results)
     true_accepts = sum(1 for r in positive_results if r["unlocked"])
@@ -106,6 +136,25 @@ def summarize_temporal_metrics(
     frr = (false_rejects / pos_total * 100.0) if pos_total > 0 else 0.0
     completion_rate = (true_accepts / pos_total * 100.0) if pos_total > 0 else 0.0
 
+    elig_pos = [
+        r for r in positive_results
+        if min_frames_for_eligibility is None or r.get("frames", 0) >= min_frames_for_eligibility
+    ]
+    elig_neg = [
+        r for r in negative_results
+        if min_frames_for_eligibility is None or r.get("frames", 0) >= min_frames_for_eligibility
+    ]
+    elig_frr = (
+        sum(1 for r in elig_pos if not r["unlocked"]) / len(elig_pos) * 100.0
+        if elig_pos
+        else None
+    )
+    elig_far = (
+        sum(1 for r in elig_neg if r["unlocked"]) / len(elig_neg) * 100.0
+        if elig_neg
+        else None
+    )
+
     delays = [r["delay_frames"] for r in positive_results if r["unlocked"] and r["delay_frames"] is not None]
     mean_delay_frames = float(np.mean(delays)) if delays else None
     p95_delay_frames = float(np.percentile(delays, 95)) if delays else None
@@ -114,14 +163,18 @@ def summarize_temporal_metrics(
 
     return {
         "positive_clips": pos_total,
+        "eligible_positive_clips": len(elig_pos),
         "negative_clips": neg_total,
+        "eligible_negative_clips": len(elig_neg),
         "true_accepts": true_accepts,
         "false_rejects": false_rejects,
         "false_accepts": false_accepts,
         "true_rejects": true_rejects,
         "step_verification_accuracy_pct": round(accuracy, 2),
         "far_pct": round(far, 2),
+        "eligible_far_pct": round(elig_far, 2) if elig_far is not None else None,
         "frr_pct": round(frr, 2),
+        "eligible_frr_pct": round(elig_frr, 2) if elig_frr is not None else None,
         "milestone_completion_rate_pct": round(completion_rate, 2),
         "mean_delay_frames": round(mean_delay_frames, 2) if mean_delay_frames is not None else None,
         "p95_delay_frames": round(p95_delay_frames, 2) if p95_delay_frames is not None else None,
@@ -200,67 +253,106 @@ def main():
     all_groups.update(_collect_clip_frames(dataset_root / "images" / "test", dataset_root / "labels" / "test", "test"))
     all_groups.update(_collect_clip_frames(holdout_dir, None, "holdout"))
 
-    print(f"[INFO] Replaying {len(all_groups)} ordered clip groups on device={device}...")
-    clip_predictions: Dict[Tuple[str, str, Optional[int]], List[dict]] = {}
+    print(f"[INFO] Caching raw YOLO detections for {len(all_groups)} ordered clip groups on device={device}...")
+    clip_cached_frames: Dict[Tuple[str, str, Optional[int]], List[Tuple[np.ndarray, List[Detection]]]] = {}
 
     for key, frame_pairs in sorted(all_groups.items()):
-        split_name, clip_id, gt_step = key
-        preds: List[dict] = []
+        cached: List[Tuple[np.ndarray, List[Detection]]] = []
         for _frame_idx, img_path in frame_pairs:
             frame = cv2.imread(str(img_path))
             if frame is None:
                 continue
-            expected = gt_step if gt_step is not None else 1
-            res = verifier.verify_bgr(frame, expected_step=expected).to_dict()
-            preds.append(res)
-        if preds:
-            clip_predictions[key] = preds
+            detections = verifier.detector.detect(frame, imgsz=verifier.imgsz)
+            cached.append((frame, detections))
+        if cached:
+            clip_cached_frames[key] = cached
 
+    def _eval_clip_for_target_step(
+        cached_frames: List[Tuple[np.ndarray, List[Detection]]],
+        target_step: int,
+    ) -> List[dict]:
+        preds: List[dict] = []
+        for frame, detections in cached_frames:
+            temp_verifier = StepVerifier(
+                detector=_CachedDetectorAdapter(detections),
+                classes=tuple(CLASS_NAMES),
+                conf_threshold=conf_threshold,
+                min_top_gap=min_top_gap,
+                step_min_confidences=step_min_conf,
+                imgsz=int(fig_cfg.get("imgsz", 640)),
+                device="cpu",
+            )
+            preds.append(temp_verifier.verify_bgr(frame, expected_step=target_step).to_dict())
+        return preds
+
+    print("[INFO] Replaying each clip with target-conditioned StepVerifier (zero GT leakage)...")
     sweep_results = {}
     for streak_req in (2, 3, 4):
         pos_results: List[dict] = []
         neg_bg_results: List[dict] = []
         neg_wrong_step_results: List[dict] = []
 
-        for (split_name, clip_id, gt_step), preds in clip_predictions.items():
+        for (split_name, clip_id, gt_step), cached_frames in clip_cached_frames.items():
+            n_frames = len(cached_frames)
             if gt_step is not None:
+                pos_preds = _eval_clip_for_target_step(cached_frames, gt_step)
                 target_conf = step_min_conf.get(f"Chk{gt_step}", 55.0)
                 pos_out = replay_clip_temporal(
-                    preds,
+                    pos_preds,
                     target_step=gt_step,
                     match_streak_required=streak_req,
                     min_confidence=target_conf,
                     min_top_gap=min_top_gap,
                 )
-                pos_out.update({"split": split_name, "clip_id": clip_id, "step": gt_step, "frames": len(preds)})
+                pos_out.update({"split": split_name, "clip_id": clip_id, "step": gt_step, "frames": n_frames})
                 pos_results.append(pos_out)
 
                 wrong_step = (gt_step % len(CLASS_NAMES)) + 1
+                wrong_preds = _eval_clip_for_target_step(cached_frames, wrong_step)
                 wrong_conf = step_min_conf.get(f"Chk{wrong_step}", 55.0)
                 wrong_out = replay_clip_temporal(
-                    preds,
+                    wrong_preds,
                     target_step=wrong_step,
                     match_streak_required=streak_req,
                     min_confidence=wrong_conf,
                     min_top_gap=min_top_gap,
                 )
-                wrong_out.update({"split": split_name, "clip_id": clip_id, "gt_step": gt_step, "target_step": wrong_step})
+                wrong_out.update({"split": split_name, "clip_id": clip_id, "gt_step": gt_step, "target_step": wrong_step, "frames": n_frames})
                 neg_wrong_step_results.append(wrong_out)
             else:
-                bg_out = replay_clip_temporal(
-                    preds,
-                    target_step=1,
-                    match_streak_required=streak_req,
-                    min_confidence=step_min_conf.get("Chk1", 35.0),
-                    min_top_gap=min_top_gap,
-                )
-                bg_out.update({"split": split_name, "clip_id": clip_id, "frames": len(preds)})
-                neg_bg_results.append(bg_out)
+                bg_unlocked = False
+                for test_step in range(1, len(CLASS_NAMES) + 1):
+                    bg_preds = _eval_clip_for_target_step(cached_frames, test_step)
+                    bg_check = replay_clip_temporal(
+                        bg_preds,
+                        target_step=test_step,
+                        match_streak_required=streak_req,
+                        min_confidence=step_min_conf.get(f"Chk{test_step}", 55.0),
+                        min_top_gap=min_top_gap,
+                    )
+                    if bg_check["unlocked"]:
+                        bg_unlocked = True
+                        break
+                neg_bg_results.append({
+                    "unlocked": bg_unlocked,
+                    "unlock_frame_idx": None,
+                    "delay_frames": None,
+                    "split": split_name,
+                    "clip_id": clip_id,
+                    "frames": n_frames,
+                })
 
         all_neg = neg_bg_results + neg_wrong_step_results
-        summary = summarize_temporal_metrics(pos_results, all_neg, fps_estimate=args.fps_estimate)
+        summary = summarize_temporal_metrics(
+            pos_results,
+            all_neg,
+            fps_estimate=args.fps_estimate,
+            min_frames_for_eligibility=streak_req,
+        )
+        elig_bg = [r for r in neg_bg_results if r["frames"] >= streak_req]
         summary["bg_false_accepts"] = sum(1 for r in neg_bg_results if r["unlocked"])
         summary["bg_clips"] = len(neg_bg_results)
+        summary["eligible_bg_clips"] = len(elig_bg)
         summary["wrong_step_false_accepts"] = sum(1 for r in neg_wrong_step_results if r["unlocked"])
         summary["wrong_step_clips"] = len(neg_wrong_step_results)
         sweep_results[str(streak_req)] = summary
@@ -271,7 +363,7 @@ def main():
         "min_top_gap": min_top_gap,
         "step_min_confidences": step_min_conf,
         "fps_estimate": args.fps_estimate,
-        "clip_groups_evaluated": len(clip_predictions),
+        "clip_groups_evaluated": len(clip_cached_frames),
         "sweep": sweep_results,
     }
 
@@ -281,10 +373,14 @@ def main():
     rows = []
     for k in ("2", "3", "4"):
         s = sweep_results[k]
+        elig_frr_str = f"{s['eligible_frr_pct']:.2f}%" if s["eligible_frr_pct"] is not None else "N/A"
+        elig_far_str = f"{s['eligible_far_pct']:.2f}%" if s["eligible_far_pct"] is not None else "N/A"
         rows.append(
             f"| `{k}` | {s['step_verification_accuracy_pct']:.2f}% | {s['far_pct']:.2f}% "
-            f"({s['false_accepts']}/{s['negative_clips']}) | {s['frr_pct']:.2f}% "
-            f"({s['false_rejects']}/{s['positive_clips']}) | {s['bg_false_accepts']}/{s['bg_clips']} | "
+            f"({s['false_accepts']}/{s['negative_clips']}) | {elig_far_str} ({s['eligible_negative_clips']} clips) | "
+            f"{s['frr_pct']:.2f}% ({s['false_rejects']}/{s['positive_clips']}) | "
+            f"{elig_frr_str} ({s['eligible_positive_clips']} clips) | "
+            f"{s['bg_false_accepts']}/{s['bg_clips']} (elig: {s['eligible_bg_clips']}) | "
             f"{s['wrong_step_false_accepts']}/{s['wrong_step_clips']} | "
             f"{s['mean_delay_frames']} / {s['p95_delay_frames']} | "
             f"{s['mean_delay_sec_at_fps']}s / {s['p95_delay_sec_at_fps']}s |"
@@ -293,20 +389,20 @@ def main():
     report_md = "\n".join([
         "# Application-Level Temporal Verification Benchmark Report",
         "",
-        "> Generated directly by `scripts/evaluation/benchmark_temporal_verification.py` by replaying chronologically ordered unseen clips (`session_004` Val, `session_006` Test, and `72`-image unseen hard-negative holdout) through `YoloStepVerifier` and the exact leaky-bucket confirmation rules from `configs/figures/crane.json`.",
+        "> Generated directly by `scripts/evaluation/benchmark_temporal_verification.py` by caching raw YOLO detections once per frame and replaying each chronologically ordered unseen clip (`session_004` Val, `session_006` Test, and `72`-image unseen hard-negative holdout) through `StepVerifier` conditioned strictly on the **target step under test** (zero GT leakage; BG clips tested against all 6 steps).",
         "",
         "## 1. Benchmark Setup",
         "",
         f"- **Model:** `{fig_cfg['model_path']}`",
         f"- **Device:** `{device}`",
         f"- **Thresholds:** `min_top_gap={min_top_gap}`, `step_min_confidences={step_min_conf}`",
-        f"- **Ordered clip groups evaluated:** `{len(clip_predictions)}` (never frame-shuffled)",
+        f"- **Ordered clip groups evaluated:** `{len(clip_cached_frames)}` (never frame-shuffled)",
         f"- **Delay conversion reference:** `{args.fps_estimate:.1f} FPS`",
         "",
         "## 2. Sensitivity Sweep (`match_streak_required` = 2, 3, 4)",
         "",
-        "| Streak | Step Verification Accuracy | FAR (False Accept) | FRR (False Reject) | BG FP Clips | Wrong-Step FP Clips | Delay Frames (Mean / p95) | Est. Delay @ 5 FPS (Mean / p95) |",
-        "|:---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Streak | Accuracy (All) | FAR (All) | FAR (Eligible `len>=k`) | FRR (All) | FRR (Eligible `len>=k`) | BG FP Clips | Wrong-Step FP Clips | Delay Frames (Mean / p95) | Est. Delay @ 5 FPS (Mean / p95) |",
+        "|:---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         *rows,
         "",
         "## 3. Metric Definitions",

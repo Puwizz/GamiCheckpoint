@@ -17,15 +17,17 @@
 
 ## 3. Per-Class Error Breakdown
 
+> Per-class `FN = GT - TP` so `TP + FN == GT` holds strictly (wrong-class predictions count as both an `FP` for the predicted class and an `FN` for the true class).
+
 ### Validation Set (`session_004`, 356 images — daylight bedroom + 25 BG)
 
 | Class | GT | TP | FP | FN | Precision | Recall | Mask mAP50 | Mask mAP50-95 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `Chk1` | 44 | 44 | 0 | 0 | 100.00% | 100.00% | 99.50% | 99.50% |
-| `Chk2` | 53 | 51 | 3 | 0 | 94.44% | 100.00% | 99.32% | 97.10% |
-| `Chk3` | 65 | 60 | 3 | 3 | 95.24% | 95.24% | 98.60% | 91.90% |
-| `Chk4` | 53 | 40 | 5 | 12 | 88.89% | 76.92% | 79.96% | 74.62% |
-| `Chk5` | 56 | 52 | 3 | 1 | 94.55% | 98.11% | 98.88% | 93.42% |
+| `Chk2` | 53 | 51 | 3 | 2 | 94.44% | 96.23% | 99.32% | 97.10% |
+| `Chk3` | 65 | 60 | 3 | 5 | 95.24% | 92.31% | 98.60% | 91.90% |
+| `Chk4` | 53 | 40 | 5 | 13 | 88.89% | 75.47% | 79.96% | 74.62% |
+| `Chk5` | 56 | 52 | 3 | 4 | 94.55% | 92.86% | 98.88% | 93.42% |
 | `Chk6` | 73 | 71 | 3 | 2 | 95.95% | 97.26% | 97.50% | 86.05% |
 
 - **Failure counts:** `{"FP_DUPLICATE_OR_LOCALIZATION": 8, "FP_WRONG_CLASS": 8, "FN_MISSED": 10}`
@@ -35,9 +37,9 @@
 | Class | GT | TP | FP | FN | Precision | Recall | Mask mAP50 | Mask mAP50-95 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `Chk1` | 36 | 36 | 1 | 0 | 97.30% | 100.00% | 99.50% | 97.69% |
-| `Chk2` | 64 | 52 | 4 | 8 | 92.86% | 86.67% | 93.76% | 81.35% |
-| `Chk3` | 83 | 79 | 2 | 0 | 97.53% | 100.00% | 99.48% | 93.95% |
-| `Chk4` | 33 | 23 | 1 | 2 | 95.83% | 92.00% | 93.11% | 81.32% |
+| `Chk2` | 64 | 52 | 4 | 12 | 92.86% | 81.25% | 93.76% | 81.35% |
+| `Chk3` | 83 | 79 | 2 | 4 | 97.53% | 95.18% | 99.48% | 93.95% |
+| `Chk4` | 33 | 23 | 1 | 10 | 95.83% | 69.70% | 93.11% | 81.32% |
 | `Chk5` | 15 | 13 | 10 | 2 | 56.52% | 86.67% | 88.01% | 70.04% |
 | `Chk6` | 34 | 30 | 3 | 4 | 90.91% | 88.24% | 88.50% | 79.88% |
 
@@ -56,56 +58,56 @@
 
 ![FP_WRONG_CLASS](assets/failure_cases/01_val_fp_wrong_class.jpg)
 
-### 2. `VAL` — `FP_WRONG_CLASS`
+### 2. `VAL` — `FN_MISSED`
+- **Image:** `session_004_train_blkwin_daylight__164__VID_20260828_112243_20260902_211429_017.jpg`
+- **GT:** `['Chk6', 'Chk6']` | **Pred:** `['Chk6(94.0%)']`
+
+![FN_MISSED](assets/failure_cases/02_val_fn_missed.jpg)
+
+### 3. `VAL` — `FP_DUPLICATE_OR_LOCALIZATION`
+- **Image:** `session_004_train_blkwin_daylight__003__VID_20260827_162558_20260902_210841_751.jpg`
+- **GT:** `['Chk5']` | **Pred:** `['Chk5(91.2%)', 'Chk4(64.1%)']`
+
+![FP_DUPLICATE_OR_LOCALIZATION](assets/failure_cases/03_val_fp_duplicate_or_localization.jpg)
+
+### 4. `VAL` — `FP_WRONG_CLASS`
 - **Image:** `session_004_train_blkwin_daylight__164__VID_20260827_140741_20260902_210645_917.jpg`
 - **GT:** `['Chk4']` | **Pred:** `['Chk5(79.2%)']`
 
-![FP_WRONG_CLASS](assets/failure_cases/02_val_fp_wrong_class.jpg)
+![FP_WRONG_CLASS](assets/failure_cases/04_val_fp_wrong_class.jpg)
 
-### 3. `VAL` — `FP_WRONG_CLASS`
+### 5. `VAL` — `FN_MISSED`
+- **Image:** `session_004_train_blkwin_daylight__129__VID_20260827_140506_20260902_210627_331.jpg`
+- **GT:** `['Chk4', 'Chk4', 'Chk4', 'Chk4', 'Chk4', 'Chk4', 'Chk4']` | **Pred:** `['Chk4(93.0%)']`
+
+![FN_MISSED](assets/failure_cases/05_val_fn_missed.jpg)
+
+### 6. `VAL` — `FP_DUPLICATE_OR_LOCALIZATION`
+- **Image:** `session_004_train_blkwin_daylight__084__VID_20260827_140416_20260902_210600_939.jpg`
+- **GT:** `['Chk4']` | **Pred:** `['Chk4(88.8%)', 'Chk5(26.6%)']`
+
+![FP_DUPLICATE_OR_LOCALIZATION](assets/failure_cases/06_val_fp_duplicate_or_localization.jpg)
+
+### 7. `VAL` — `FP_WRONG_CLASS`
 - **Image:** `session_004_train_blkwin_daylight__252__VID_20260826_130725_20260902_210153_574.jpg`
 - **GT:** `['Chk2']` | **Pred:** `['Chk6(66.9%)']`
 
-![FP_WRONG_CLASS](assets/failure_cases/03_val_fp_wrong_class.jpg)
+![FP_WRONG_CLASS](assets/failure_cases/07_val_fp_wrong_class.jpg)
 
-### 4. `VAL` — `FP_WRONG_CLASS`
+### 8. `VAL` — `FN_MISSED`
+- **Image:** `session_004_train_blkwin_daylight__134__VID_20260827_140506_20260902_210629_966.jpg`
+- **GT:** `['Chk4', 'Chk4']` | **Pred:** `['Chk4(91.8%)']`
+
+![FN_MISSED](assets/failure_cases/08_val_fn_missed.jpg)
+
+### 9. `VAL` — `FP_DUPLICATE_OR_LOCALIZATION`
+- **Image:** `session_004_train_blkwin_daylight__133__VID_20260826_125316_20260902_210049_045.jpg`
+- **GT:** `['Chk2']` | **Pred:** `['Chk2(87.1%)', 'Chk3(42.5%)']`
+
+![FP_DUPLICATE_OR_LOCALIZATION](assets/failure_cases/09_val_fp_duplicate_or_localization.jpg)
+
+### 10. `VAL` — `FP_WRONG_CLASS`
 - **Image:** `session_004_train_blkwin_daylight__034__HnVideoEditor_2026_08_26_151202422_20260902_210238_113.jpg`
 - **GT:** `['Chk3']` | **Pred:** `['Chk2(62.9%)']`
 
-![FP_WRONG_CLASS](assets/failure_cases/04_val_fp_wrong_class.jpg)
-
-### 5. `VAL` — `FP_WRONG_CLASS`
-- **Image:** `session_004_train_blkwin_daylight__253__VID_20260826_130725_20260902_210153_973.jpg`
-- **GT:** `['Chk2']` | **Pred:** `['Chk6(61.4%)']`
-
-![FP_WRONG_CLASS](assets/failure_cases/05_val_fp_wrong_class.jpg)
-
-### 6. `VAL` — `FP_WRONG_CLASS`
-- **Image:** `session_004_train_blkwin_daylight__300__VID_20260827_164825_20260902_211143_992.jpg`
-- **GT:** `['Chk5']` | **Pred:** `['Chk4(58.2%)']`
-
-![FP_WRONG_CLASS](assets/failure_cases/06_val_fp_wrong_class.jpg)
-
-### 7. `VAL` — `FP_WRONG_CLASS`
-- **Image:** `session_004_train_blkwin_daylight__230__VID_20260826_152013_20260902_210419_303.jpg`
-- **GT:** `['Chk3']` | **Pred:** `['Chk5(30.0%)']`
-
-![FP_WRONG_CLASS](assets/failure_cases/07_val_fp_wrong_class.jpg)
-
-### 8. `TEST` — `FP_WRONG_CLASS`
-- **Image:** `session_006_noon_floor__096__VID_20260912_174116_f000243_time008097.jpg`
-- **GT:** `['Chk4']` | **Pred:** `['Chk5(90.0%)']`
-
-![FP_WRONG_CLASS](assets/failure_cases/08_test_fp_wrong_class.jpg)
-
-### 9. `TEST` — `FP_WRONG_CLASS`
-- **Image:** `session_006_noon_floor__094__VID_20260912_174116_f000225_time007498.jpg`
-- **GT:** `['Chk4']` | **Pred:** `['Chk5(89.6%)']`
-
-![FP_WRONG_CLASS](assets/failure_cases/09_test_fp_wrong_class.jpg)
-
-### 10. `TEST` — `FP_WRONG_CLASS`
-- **Image:** `session_006_noon_floor__035__VID_20260912_171151_f000036_time001199.jpg`
-- **GT:** `['Chk3']` | **Pred:** `['Chk2(89.5%)']`
-
-![FP_WRONG_CLASS](assets/failure_cases/10_test_fp_wrong_class.jpg)
+![FP_WRONG_CLASS](assets/failure_cases/10_val_fp_wrong_class.jpg)

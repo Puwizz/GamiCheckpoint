@@ -1,5 +1,5 @@
 {
-  "model": "checkpoints\\yolo_runs\\origami_yolo_run12_yolo11s-seg_v4_bg\\weights\\best.pt",
+  "model": "checkpoints/yolo_runs/origami_yolo_run12_yolo11s-seg_v4_bg/weights/best.pt",
   "conf_threshold": 0.25,
   "iou_threshold": 0.5,
   "device": "cpu",
@@ -41,37 +41,37 @@
           "gt": 53,
           "tp": 51,
           "fp": 3,
-          "fn": 0,
+          "fn": 2,
           "precision": 0.9444,
-          "recall": 1.0,
-          "f1": 0.9714
+          "recall": 0.9623,
+          "f1": 0.9533
         },
         "Chk3": {
           "gt": 65,
           "tp": 60,
           "fp": 3,
-          "fn": 3,
+          "fn": 5,
           "precision": 0.9524,
-          "recall": 0.9524,
-          "f1": 0.9524
+          "recall": 0.9231,
+          "f1": 0.9375
         },
         "Chk4": {
           "gt": 53,
           "tp": 40,
           "fp": 5,
-          "fn": 12,
+          "fn": 13,
           "precision": 0.8889,
-          "recall": 0.7692,
-          "f1": 0.8247
+          "recall": 0.7547,
+          "f1": 0.8163
         },
         "Chk5": {
           "gt": 56,
           "tp": 52,
           "fp": 3,
-          "fn": 1,
+          "fn": 4,
           "precision": 0.9455,
-          "recall": 0.9811,
-          "f1": 0.963
+          "recall": 0.9286,
+          "f1": 0.9369
         },
         "Chk6": {
           "gt": 73,
@@ -170,28 +170,28 @@
           "gt": 64,
           "tp": 52,
           "fp": 4,
-          "fn": 8,
+          "fn": 12,
           "precision": 0.9286,
-          "recall": 0.8667,
-          "f1": 0.8966
+          "recall": 0.8125,
+          "f1": 0.8667
         },
         "Chk3": {
           "gt": 83,
           "tp": 79,
           "fp": 2,
-          "fn": 0,
+          "fn": 4,
           "precision": 0.9753,
-          "recall": 1.0,
-          "f1": 0.9875
+          "recall": 0.9518,
+          "f1": 0.9634
         },
         "Chk4": {
           "gt": 33,
           "tp": 23,
           "fp": 1,
-          "fn": 2,
+          "fn": 10,
           "precision": 0.9583,
-          "recall": 0.92,
-          "f1": 0.9388
+          "recall": 0.697,
+          "f1": 0.807
         },
         "Chk5": {
           "gt": 15,
@@ -298,7 +298,33 @@
       ]
     },
     {
-      "file": "assets/failure_cases/02_val_fp_wrong_class.jpg",
+      "file": "assets/failure_cases/02_val_fn_missed.jpg",
+      "split": "val",
+      "category": "FN_MISSED",
+      "image": "session_004_train_blkwin_daylight__164__VID_20260828_112243_20260902_211429_017.jpg",
+      "gt_classes": [
+        "Chk6",
+        "Chk6"
+      ],
+      "pred_classes": [
+        "Chk6(94.0%)"
+      ]
+    },
+    {
+      "file": "assets/failure_cases/03_val_fp_duplicate_or_localization.jpg",
+      "split": "val",
+      "category": "FP_DUPLICATE_OR_LOCALIZATION",
+      "image": "session_004_train_blkwin_daylight__003__VID_20260827_162558_20260902_210841_751.jpg",
+      "gt_classes": [
+        "Chk5"
+      ],
+      "pred_classes": [
+        "Chk5(91.2%)",
+        "Chk4(64.1%)"
+      ]
+    },
+    {
+      "file": "assets/failure_cases/04_val_fp_wrong_class.jpg",
       "split": "val",
       "category": "FP_WRONG_CLASS",
       "image": "session_004_train_blkwin_daylight__164__VID_20260827_140741_20260902_210645_917.jpg",
@@ -310,7 +336,38 @@
       ]
     },
     {
-      "file": "assets/failure_cases/03_val_fp_wrong_class.jpg",
+      "file": "assets/failure_cases/05_val_fn_missed.jpg",
+      "split": "val",
+      "category": "FN_MISSED",
+      "image": "session_004_train_blkwin_daylight__129__VID_20260827_140506_20260902_210627_331.jpg",
+      "gt_classes": [
+        "Chk4",
+        "Chk4",
+        "Chk4",
+        "Chk4",
+        "Chk4",
+        "Chk4",
+        "Chk4"
+      ],
+      "pred_classes": [
+        "Chk4(93.0%)"
+      ]
+    },
+    {
+      "file": "assets/failure_cases/06_val_fp_duplicate_or_localization.jpg",
+      "split": "val",
+      "category": "FP_DUPLICATE_OR_LOCALIZATION",
+      "image": "session_004_train_blkwin_daylight__084__VID_20260827_140416_20260902_210600_939.jpg",
+      "gt_classes": [
+        "Chk4"
+      ],
+      "pred_classes": [
+        "Chk4(88.8%)",
+        "Chk5(26.6%)"
+      ]
+    },
+    {
+      "file": "assets/failure_cases/07_val_fp_wrong_class.jpg",
       "split": "val",
       "category": "FP_WRONG_CLASS",
       "image": "session_004_train_blkwin_daylight__252__VID_20260826_130725_20260902_210153_574.jpg",
@@ -322,7 +379,33 @@
       ]
     },
     {
-      "file": "assets/failure_cases/04_val_fp_wrong_class.jpg",
+      "file": "assets/failure_cases/08_val_fn_missed.jpg",
+      "split": "val",
+      "category": "FN_MISSED",
+      "image": "session_004_train_blkwin_daylight__134__VID_20260827_140506_20260902_210629_966.jpg",
+      "gt_classes": [
+        "Chk4",
+        "Chk4"
+      ],
+      "pred_classes": [
+        "Chk4(91.8%)"
+      ]
+    },
+    {
+      "file": "assets/failure_cases/09_val_fp_duplicate_or_localization.jpg",
+      "split": "val",
+      "category": "FP_DUPLICATE_OR_LOCALIZATION",
+      "image": "session_004_train_blkwin_daylight__133__VID_20260826_125316_20260902_210049_045.jpg",
+      "gt_classes": [
+        "Chk2"
+      ],
+      "pred_classes": [
+        "Chk2(87.1%)",
+        "Chk3(42.5%)"
+      ]
+    },
+    {
+      "file": "assets/failure_cases/10_val_fp_wrong_class.jpg",
       "split": "val",
       "category": "FP_WRONG_CLASS",
       "image": "session_004_train_blkwin_daylight__034__HnVideoEditor_2026_08_26_151202422_20260902_210238_113.jpg",
@@ -331,78 +414,6 @@
       ],
       "pred_classes": [
         "Chk2(62.9%)"
-      ]
-    },
-    {
-      "file": "assets/failure_cases/05_val_fp_wrong_class.jpg",
-      "split": "val",
-      "category": "FP_WRONG_CLASS",
-      "image": "session_004_train_blkwin_daylight__253__VID_20260826_130725_20260902_210153_973.jpg",
-      "gt_classes": [
-        "Chk2"
-      ],
-      "pred_classes": [
-        "Chk6(61.4%)"
-      ]
-    },
-    {
-      "file": "assets/failure_cases/06_val_fp_wrong_class.jpg",
-      "split": "val",
-      "category": "FP_WRONG_CLASS",
-      "image": "session_004_train_blkwin_daylight__300__VID_20260827_164825_20260902_211143_992.jpg",
-      "gt_classes": [
-        "Chk5"
-      ],
-      "pred_classes": [
-        "Chk4(58.2%)"
-      ]
-    },
-    {
-      "file": "assets/failure_cases/07_val_fp_wrong_class.jpg",
-      "split": "val",
-      "category": "FP_WRONG_CLASS",
-      "image": "session_004_train_blkwin_daylight__230__VID_20260826_152013_20260902_210419_303.jpg",
-      "gt_classes": [
-        "Chk3"
-      ],
-      "pred_classes": [
-        "Chk5(30.0%)"
-      ]
-    },
-    {
-      "file": "assets/failure_cases/08_test_fp_wrong_class.jpg",
-      "split": "test",
-      "category": "FP_WRONG_CLASS",
-      "image": "session_006_noon_floor__096__VID_20260912_174116_f000243_time008097.jpg",
-      "gt_classes": [
-        "Chk4"
-      ],
-      "pred_classes": [
-        "Chk5(90.0%)"
-      ]
-    },
-    {
-      "file": "assets/failure_cases/09_test_fp_wrong_class.jpg",
-      "split": "test",
-      "category": "FP_WRONG_CLASS",
-      "image": "session_006_noon_floor__094__VID_20260912_174116_f000225_time007498.jpg",
-      "gt_classes": [
-        "Chk4"
-      ],
-      "pred_classes": [
-        "Chk5(89.6%)"
-      ]
-    },
-    {
-      "file": "assets/failure_cases/10_test_fp_wrong_class.jpg",
-      "split": "test",
-      "category": "FP_WRONG_CLASS",
-      "image": "session_006_noon_floor__035__VID_20260912_171151_f000036_time001199.jpg",
-      "gt_classes": [
-        "Chk3"
-      ],
-      "pred_classes": [
-        "Chk2(89.5%)"
       ]
     }
   ]

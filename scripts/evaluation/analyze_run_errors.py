@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.path_utils import load_dataset_root_from_yaml, resolve_project_path
+from scripts.path_utils import load_dataset_root_from_yaml, resolve_project_path, to_portable_path
 
 DEFAULT_MODEL = "checkpoints/yolo_runs/origami_yolo_run12_yolo11s-seg_v4_bg/weights/best.pt"
 DEFAULT_DATA = "configs/origami_seg_v4_bg_balanced.yaml"
@@ -238,7 +238,7 @@ def save_confidence_and_recall_plot(
         ax1.hist(fp_confs, bins=bins, alpha=0.82, color="#c53030", label=f"FP (n={len(fp_confs)})")
     ax1.axvline(0.55, color="#1e293b", linestyle="--", linewidth=1.4, label="Chk2-6 threshold (0.55)")
     ax1.axvline(0.35, color="#d97706", linestyle=":", linewidth=1.4, label="Chk1 threshold (0.35)")
-    ax1.set_title("Run 12 Prediction Confidence Distribution (Val + Test)")
+    ax1.set_title("Run 12 Prediction Confidence Distribution (Val + Test + Holdout)")
     ax1.set_xlabel("Confidence")
     ax1.set_ylabel("Count")
     ax1.legend()
@@ -363,7 +363,9 @@ def evaluate_error_split(
 
     class_stats = {}
     for cls_name, s in per_cls.items():
-        tp, fp, fn = s["tp"], s["fp"], s["fn"]
+        tp, fp = s["tp"], s["fp"]
+        fn = max(0, s["gt"] - tp)
+        s["fn"] = fn
         precision = tp / (tp + fp) if (tp + fp) > 0 else (1.0 if s["gt"] == 0 else 0.0)
         recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
         f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
@@ -470,20 +472,35 @@ def main():
         conf_path,
     )
 
-    priority_order = {"FP_WRONG_CLASS": 0, "FP_BACKGROUND": 1, "FN_MISSED": 2, "FP_DUPLICATE_OR_LOCALIZATION": 3}
+    category_order = ["FP_WRONG_CLASS", "FN_MISSED", "FP_DUPLICATE_OR_LOCALIZATION", "FP_BACKGROUND"]
     all_failures = val_res["failures"] + test_res["failures"] + holdout_res["failures"]
-    selected_failures: List[dict] = []
-    seen_buckets: Counter = Counter()
+    by_category: Dict[str, List[dict]] = defaultdict(list)
     for rec in sorted(
         all_failures,
-        key=lambda r: (priority_order.get(r["category"], 9), 0 if r["split"] == "val" else 1, -r["max_pred_conf"]),
+        key=lambda r: (0 if r["split"] == "val" else 1, -r["max_pred_conf"], r["image"]),
     ):
-        bucket = (rec["split"], rec["category"], ",".join(rec["gt_classes"]))
-        if seen_buckets[bucket] >= 2:
-            continue
-        selected_failures.append(rec)
-        seen_buckets[bucket] += 1
-        if len(selected_failures) >= args.max_gallery:
+        by_category[rec["category"]].append(rec)
+
+    selected_failures: List[dict] = []
+    seen_buckets: Counter = Counter()
+    cursors: Dict[str, int] = {cat: 0 for cat in category_order}
+    while len(selected_failures) < args.max_gallery:
+        added_any = False
+        for cat in category_order:
+            items = by_category.get(cat, [])
+            while cursors[cat] < len(items):
+                candidate = items[cursors[cat]]
+                cursors[cat] += 1
+                bucket = (candidate["split"], candidate["category"], ",".join(candidate["gt_classes"]))
+                if seen_buckets[bucket] >= 2:
+                    continue
+                selected_failures.append(candidate)
+                seen_buckets[bucket] += 1
+                added_any = True
+                break
+            if len(selected_failures) >= args.max_gallery:
+                break
+        if not added_any:
             break
 
     gallery_entries = []
@@ -493,7 +510,7 @@ def main():
             continue
         out_name = f"{idx:02d}_{rec['split']}_{rec['category'].lower()}.jpg"
         title = f"{rec['split'].upper()} | {rec['category']}"
-        subtitle = f"GT={rec['gt_classes']}  Pred={rec['pred_classes']}  ({rec['image'][:48]})"
+        subtitle = f"GT={rec['gt_classes']}  Pred={rec['pred_classes']}  ({rec['image']})"
         annotated = draw_failure_overlay(img, rec["gt_items"], rec["pred_items"], title, subtitle)
         out_file = gallery_dir / out_name
         cv2.imwrite(str(out_file), annotated)
@@ -527,7 +544,7 @@ def main():
         baseline_metrics = json.loads(metrics_json_path.read_text(encoding="utf-8"))
 
     export_payload = {
-        "model": str(model_path.relative_to(ROOT).as_posix()) if model_path.is_relative_to(ROOT) else str(model_path),
+        "model": to_portable_path(model_path, root=ROOT),
         "conf_threshold": args.conf,
         "iou_threshold": 0.50,
         "device": device,
@@ -592,7 +609,7 @@ def main():
     report_md = "\n".join([
         "# Run 12 (`v4`) Model Error Analysis & Failure Case Gallery",
         "",
-        "> Generated directly by `scripts/evaluation/analyze_run_errors.py` against real unseen splits (`session_004` Val, `session_006` Test, and `72`-image unseen hard-negative holdout) at `conf=0.25`, `IoU=0.50`.",
+        f"> Generated directly by `scripts/evaluation/analyze_run_errors.py` against real unseen splits (`session_004` Val, `session_006` Test, and `{holdout_res['total_images']}`-image unseen hard-negative holdout) at `conf={args.conf}`, `IoU=0.50`.",
         "",
         "## 1. Visual Diagnostics (Run 12)",
         "",
@@ -609,7 +626,9 @@ def main():
         "",
         "## 3. Per-Class Error Breakdown",
         "",
-        "### Validation Set (`session_004`, 356 images — daylight bedroom + 25 BG)",
+        f"> Per-class `FN = GT - TP` so `TP + FN == GT` holds strictly (wrong-class predictions count as both an `FP` for the predicted class and an `FN` for the true class).",
+        "",
+        f"### Validation Set (`session_004`, {val_res['total_images']} images — daylight bedroom + 25 BG)",
         "",
         "| Class | GT | TP | FP | FN | Precision | Recall | Mask mAP50 | Mask mAP50-95 |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -617,7 +636,7 @@ def main():
         "",
         f"- **Failure counts:** `{val_fail_str}`",
         "",
-        "### Test Set (`session_006`, 279 images — glossy floor tiles + 21 BG)",
+        f"### Test Set (`session_006`, {test_res['total_images']} images — glossy floor tiles + 21 BG)",
         "",
         "| Class | GT | TP | FP | FN | Precision | Recall | Mask mAP50 | Mask mAP50-95 |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -625,9 +644,9 @@ def main():
         "",
         f"- **Failure counts:** `{test_fail_str}`",
         "",
-        "### Unseen Holdout Hard Negatives (72 images)",
+        f"### Unseen Holdout Hard Negatives ({holdout_res['total_images']} images)",
         "",
-        f"- **False Positives @ `conf=0.25`:** `{len(holdout_res['fp_confs'])} / {holdout_res['total_images']}`",
+        f"- **False Positives @ `conf={args.conf}`:** `{len(holdout_res['fp_confs'])} / {holdout_res['total_images']}`",
         f"- **Failure counts:** `{holdout_fail_str}`",
         "",
         "## 4. Failure Case Gallery",

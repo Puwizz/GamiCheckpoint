@@ -27,7 +27,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import app.app as app_module
-from scripts.path_utils import resolve_project_path
+from scripts.path_utils import resolve_project_path, to_portable_path
 
 
 def summarize_latencies(samples_ms: List[float]) -> dict:
@@ -63,10 +63,12 @@ def get_process_rss_mb() -> float:
         pass
 
     if sys.platform == "win32":
+        from ctypes import wintypes
+
         class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
             _fields_ = [
-                ("cb", ctypes.c_ulong),
-                ("PageFaultCount", ctypes.c_ulong),
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
                 ("PeakWorkingSetSize", ctypes.c_size_t),
                 ("WorkingSetSize", ctypes.c_size_t),
                 ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
@@ -77,10 +79,22 @@ def get_process_rss_mb() -> float:
                 ("PeakPagefileUsage", ctypes.c_size_t),
             ]
 
+        get_current_process = ctypes.windll.kernel32.GetCurrentProcess
+        get_current_process.argtypes = []
+        get_current_process.restype = wintypes.HANDLE
+
+        get_process_memory_info = ctypes.windll.psapi.GetProcessMemoryInfo
+        get_process_memory_info.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(PROCESS_MEMORY_COUNTERS),
+            wintypes.DWORD,
+        ]
+        get_process_memory_info.restype = wintypes.BOOL
+
         counters = PROCESS_MEMORY_COUNTERS()
         counters.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
-        handle = ctypes.windll.kernel32.GetCurrentProcess()
-        if ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+        handle = get_current_process()
+        if get_process_memory_info(handle, ctypes.byref(counters), counters.cb):
             return round(counters.WorkingSetSize / (1024.0 * 1024.0), 2)
         return 0.0
 
@@ -91,10 +105,17 @@ def get_process_rss_mb() -> float:
 
 
 def _load_sample_jpegs(samples_dir: Path, limit: int) -> List[bytes]:
+    origami_paths = sorted(
+        p for p in samples_dir.glob("*.*")
+        if p.suffix.lower() in {".jpg", ".jpeg", ".png"} and not p.name.startswith("bg_")
+    )
+    fallback_paths = sorted(
+        p for p in samples_dir.glob("*.*")
+        if p.suffix.lower() in {".jpg", ".jpeg", ".png"}
+    )
+    selected_paths = origami_paths if origami_paths else fallback_paths
     blobs: List[bytes] = []
-    for img_path in sorted(samples_dir.glob("*.*")):
-        if img_path.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
-            continue
+    for img_path in selected_paths:
         frame = cv2.imread(str(img_path))
         if frame is None:
             continue
@@ -149,7 +170,6 @@ def main():
             blob = blobs[i % len(blobs)]
             client.post("/api/predict?figure=crane&expected_step=1", files={"file": ("frame.jpg", blob, "image/jpeg")})
 
-        total_start = time.perf_counter()
         for i in range(args.requests):
             blob = blobs[i % len(blobs)]
 
@@ -178,7 +198,6 @@ def main():
             if res.status_code != 200:
                 errors += 1
         api_total_sec = time.perf_counter() - api_start
-        _ = total_start
 
     rss_after_mb = get_process_rss_mb()
     gpu_peak_mb = round(torch.cuda.max_memory_allocated() / (1024.0 * 1024.0), 2) if cuda_available else None
@@ -201,8 +220,9 @@ def main():
         "config": {
             "warmup_requests": args.warmup,
             "measured_requests": args.requests,
-            "samples_dir": str(samples_dir.relative_to(ROOT).as_posix()) if samples_dir.is_relative_to(ROOT) else str(samples_dir),
+            "samples_dir": to_portable_path(samples_dir, root=ROOT),
             "avg_jpeg_bytes": round(float(np.mean([len(b) for b in blobs])), 1),
+            "sample_selection": "origami_frames_only",
         },
         "stages": {
             "jpeg_decode_ms": decode_stats,
@@ -226,7 +246,7 @@ def main():
     report_md = "\n".join([
         "# System-Level Performance Benchmark Report",
         "",
-        "> Generated directly by `scripts/evaluation/benchmark_system_performance.py` against the live FastAPI app and Run 12 `YoloStepVerifier` using 640px JPEG uploads (quality=70, matching the browser client).",
+        "> Generated directly by `scripts/evaluation/benchmark_system_performance.py` against the live FastAPI app and Run 12 `YoloStepVerifier` using 640px origami-only JPEG uploads (quality=70, excluding `bg_*` frames, matching active browser verification traffic).",
         "",
         "## 1. Test Environment",
         "",

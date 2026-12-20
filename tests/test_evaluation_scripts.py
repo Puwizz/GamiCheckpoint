@@ -578,7 +578,13 @@ def test_benchmark_temporal_verification_helpers():
     ) == ("VID_20260912_164051", 18)
     assert temp_mod.extract_clip_and_frame_key(
         "session_004_train_blkwin_daylight__001__VID_20260827_162558_20260902_210841_011.jpg"
-    ) == ("VID_20260827_162558", 11)
+    ) == ("VID_20260827_162558", 1)
+    assert temp_mod.extract_clip_and_frame_key(
+        "session_004_train_blkwin_daylight__004__VID_20260827_162558_20260902_210842_125.jpg"
+    ) == ("VID_20260827_162558", 4)
+    assert temp_mod.extract_clip_and_frame_key(
+        "session_004_train_blkwin_daylight__034__HnVideoEditor_2026_08_26_151202422_20260902_210238_113.jpg"
+    ) == ("HnVideoEditor_2026_08_26_151202422", 34)
     assert temp_mod.extract_clip_and_frame_key(
         "unseen_hn_VID_20261205_155127_f0042.jpg"
     ) == ("VID_20261205_155127", 42)
@@ -592,14 +598,19 @@ def test_benchmark_temporal_verification_helpers():
     ]
     out = temp_mod.replay_clip_temporal(preds, target_step=2, match_streak_required=3, min_confidence=55.0, min_top_gap=12.0)
     assert out == {"unlocked": True, "unlock_frame_idx": 4, "delay_frames": 5}
+    out["frames"] = len(preds)
+
+    short_pos = {"unlocked": False, "unlock_frame_idx": None, "delay_frames": None, "frames": 1}
 
     neg = temp_mod.replay_clip_temporal(preds, target_step=3, match_streak_required=3, min_confidence=55.0, min_top_gap=12.0)
     assert neg["unlocked"] is False
+    neg["frames"] = len(preds)
 
-    summary = temp_mod.summarize_temporal_metrics([out], [neg], fps_estimate=5.0)
-    assert summary["step_verification_accuracy_pct"] == 100.0
+    summary = temp_mod.summarize_temporal_metrics([out, short_pos], [neg], fps_estimate=5.0, min_frames_for_eligibility=3)
+    assert summary["frr_pct"] == 50.0
+    assert summary["eligible_frr_pct"] == 0.0
     assert summary["far_pct"] == 0.0
-    assert summary["frr_pct"] == 0.0
+    assert summary["eligible_far_pct"] == 0.0
     assert summary["mean_delay_frames"] == 5.0
     assert summary["mean_delay_sec_at_fps"] == 1.0
 
