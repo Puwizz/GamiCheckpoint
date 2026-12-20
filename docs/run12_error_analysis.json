@@ -1,0 +1,409 @@
+{
+  "model": "checkpoints\\yolo_runs\\origami_yolo_run12_yolo11s-seg_v4_bg\\weights\\best.pt",
+  "conf_threshold": 0.25,
+  "iou_threshold": 0.5,
+  "device": "cpu",
+  "confidence_summary": {
+    "tp": {
+      "count": 551,
+      "mean": 0.9161,
+      "median": 0.9418,
+      "min": 0.3006,
+      "max": 0.9726
+    },
+    "fp": {
+      "count": 38,
+      "mean": 0.5844,
+      "median": 0.5983,
+      "min": 0.2542,
+      "max": 0.8999
+    }
+  },
+  "splits": {
+    "val": {
+      "total_images": 356,
+      "failure_counts": {
+        "FP_DUPLICATE_OR_LOCALIZATION": 8,
+        "FP_WRONG_CLASS": 8,
+        "FN_MISSED": 10
+      },
+      "class_stats": {
+        "Chk1": {
+          "gt": 44,
+          "tp": 44,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "Chk2": {
+          "gt": 53,
+          "tp": 51,
+          "fp": 3,
+          "fn": 0,
+          "precision": 0.9444,
+          "recall": 1.0,
+          "f1": 0.9714
+        },
+        "Chk3": {
+          "gt": 65,
+          "tp": 60,
+          "fp": 3,
+          "fn": 3,
+          "precision": 0.9524,
+          "recall": 0.9524,
+          "f1": 0.9524
+        },
+        "Chk4": {
+          "gt": 53,
+          "tp": 40,
+          "fp": 5,
+          "fn": 12,
+          "precision": 0.8889,
+          "recall": 0.7692,
+          "f1": 0.8247
+        },
+        "Chk5": {
+          "gt": 56,
+          "tp": 52,
+          "fp": 3,
+          "fn": 1,
+          "precision": 0.9455,
+          "recall": 0.9811,
+          "f1": 0.963
+        },
+        "Chk6": {
+          "gt": 73,
+          "tp": 71,
+          "fp": 3,
+          "fn": 2,
+          "precision": 0.9595,
+          "recall": 0.9726,
+          "f1": 0.966
+        }
+      },
+      "confusion_matrix": [
+        [
+          44,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          51,
+          0,
+          0,
+          0,
+          2,
+          0
+        ],
+        [
+          0,
+          1,
+          60,
+          0,
+          1,
+          0,
+          3
+        ],
+        [
+          0,
+          0,
+          0,
+          40,
+          1,
+          0,
+          12
+        ],
+        [
+          0,
+          0,
+          1,
+          2,
+          52,
+          0,
+          1
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          71,
+          2
+        ],
+        [
+          0,
+          2,
+          2,
+          3,
+          1,
+          1,
+          0
+        ]
+      ]
+    },
+    "test": {
+      "total_images": 279,
+      "failure_counts": {
+        "FP_DUPLICATE_OR_LOCALIZATION": 3,
+        "FN_MISSED": 13,
+        "FP_WRONG_CLASS": 16
+      },
+      "class_stats": {
+        "Chk1": {
+          "gt": 36,
+          "tp": 36,
+          "fp": 1,
+          "fn": 0,
+          "precision": 0.973,
+          "recall": 1.0,
+          "f1": 0.9863
+        },
+        "Chk2": {
+          "gt": 64,
+          "tp": 52,
+          "fp": 4,
+          "fn": 8,
+          "precision": 0.9286,
+          "recall": 0.8667,
+          "f1": 0.8966
+        },
+        "Chk3": {
+          "gt": 83,
+          "tp": 79,
+          "fp": 2,
+          "fn": 0,
+          "precision": 0.9753,
+          "recall": 1.0,
+          "f1": 0.9875
+        },
+        "Chk4": {
+          "gt": 33,
+          "tp": 23,
+          "fp": 1,
+          "fn": 2,
+          "precision": 0.9583,
+          "recall": 0.92,
+          "f1": 0.9388
+        },
+        "Chk5": {
+          "gt": 15,
+          "tp": 13,
+          "fp": 10,
+          "fn": 2,
+          "precision": 0.5652,
+          "recall": 0.8667,
+          "f1": 0.6842
+        },
+        "Chk6": {
+          "gt": 34,
+          "tp": 30,
+          "fp": 3,
+          "fn": 4,
+          "precision": 0.9091,
+          "recall": 0.8824,
+          "f1": 0.8955
+        }
+      },
+      "confusion_matrix": [
+        [
+          36,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          52,
+          0,
+          0,
+          3,
+          0,
+          8
+        ],
+        [
+          0,
+          4,
+          79,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          23,
+          6,
+          2,
+          2
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          13,
+          0,
+          2
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          30,
+          4
+        ],
+        [
+          0,
+          0,
+          2,
+          1,
+          1,
+          1,
+          0
+        ]
+      ]
+    },
+    "holdout": {
+      "total_images": 72,
+      "failure_counts": {},
+      "fp_count": 0
+    }
+  },
+  "failure_gallery": [
+    {
+      "file": "assets/failure_cases/01_val_fp_wrong_class.jpg",
+      "split": "val",
+      "category": "FP_WRONG_CLASS",
+      "image": "session_004_train_blkwin_daylight__004__VID_20260827_162558_20260902_210842_125.jpg",
+      "gt_classes": [
+        "Chk5"
+      ],
+      "pred_classes": [
+        "Chk4(79.5%)"
+      ]
+    },
+    {
+      "file": "assets/failure_cases/02_val_fp_wrong_class.jpg",
+      "split": "val",
+      "category": "FP_WRONG_CLASS",
+      "image": "session_004_train_blkwin_daylight__164__VID_20260827_140741_20260902_210645_917.jpg",
+      "gt_classes": [
+        "Chk4"
+      ],
+      "pred_classes": [
+        "Chk5(79.2%)"
+      ]
+    },
+    {
+      "file": "assets/failure_cases/03_val_fp_wrong_class.jpg",
+      "split": "val",
+      "category": "FP_WRONG_CLASS",
+      "image": "session_004_train_blkwin_daylight__252__VID_20260826_130725_20260902_210153_574.jpg",
+      "gt_classes": [
+        "Chk2"
+      ],
+      "pred_classes": [
+        "Chk6(66.9%)"
+      ]
+    },
+    {
+      "file": "assets/failure_cases/04_val_fp_wrong_class.jpg",
+      "split": "val",
+      "category": "FP_WRONG_CLASS",
+      "image": "session_004_train_blkwin_daylight__034__HnVideoEditor_2026_08_26_151202422_20260902_210238_113.jpg",
+      "gt_classes": [
+        "Chk3"
+      ],
+      "pred_classes": [
+        "Chk2(62.9%)"
+      ]
+    },
+    {
+      "file": "assets/failure_cases/05_val_fp_wrong_class.jpg",
+      "split": "val",
+      "category": "FP_WRONG_CLASS",
+      "image": "session_004_train_blkwin_daylight__253__VID_20260826_130725_20260902_210153_973.jpg",
+      "gt_classes": [
+        "Chk2"
+      ],
+      "pred_classes": [
+        "Chk6(61.4%)"
+      ]
+    },
+    {
+      "file": "assets/failure_cases/06_val_fp_wrong_class.jpg",
+      "split": "val",
+      "category": "FP_WRONG_CLASS",
+      "image": "session_004_train_blkwin_daylight__300__VID_20260827_164825_20260902_211143_992.jpg",
+      "gt_classes": [
+        "Chk5"
+      ],
+      "pred_classes": [
+        "Chk4(58.2%)"
+      ]
+    },
+    {
+      "file": "assets/failure_cases/07_val_fp_wrong_class.jpg",
+      "split": "val",
+      "category": "FP_WRONG_CLASS",
+      "image": "session_004_train_blkwin_daylight__230__VID_20260826_152013_20260902_210419_303.jpg",
+      "gt_classes": [
+        "Chk3"
+      ],
+      "pred_classes": [
+        "Chk5(30.0%)"
+      ]
+    },
+    {
+      "file": "assets/failure_cases/08_test_fp_wrong_class.jpg",
+      "split": "test",
+      "category": "FP_WRONG_CLASS",
+      "image": "session_006_noon_floor__096__VID_20260912_174116_f000243_time008097.jpg",
+      "gt_classes": [
+        "Chk4"
+      ],
+      "pred_classes": [
+        "Chk5(90.0%)"
+      ]
+    },
+    {
+      "file": "assets/failure_cases/09_test_fp_wrong_class.jpg",
+      "split": "test",
+      "category": "FP_WRONG_CLASS",
+      "image": "session_006_noon_floor__094__VID_20260912_174116_f000225_time007498.jpg",
+      "gt_classes": [
+        "Chk4"
+      ],
+      "pred_classes": [
+        "Chk5(89.6%)"
+      ]
+    },
+    {
+      "file": "assets/failure_cases/10_test_fp_wrong_class.jpg",
+      "split": "test",
+      "category": "FP_WRONG_CLASS",
+      "image": "session_006_noon_floor__035__VID_20260912_171151_f000036_time001199.jpg",
+      "gt_classes": [
+        "Chk3"
+      ],
+      "pred_classes": [
+        "Chk2(89.5%)"
+      ]
+    }
+  ]
+}
