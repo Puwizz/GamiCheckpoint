@@ -1400,6 +1400,26 @@ main {
     border-color: var(--color-accent);
 }
 
+.status-box.error {
+    background: #fffbeb;
+    border-color: #d97706;
+}
+
+.status-box.error.retryable {
+    cursor: pointer;
+}
+
+.status-box.error.retryable:focus-visible {
+    outline: 2px solid #b45309;
+    outline-offset: 2px;
+}
+
+.status-box.error .status-icon {
+    background: #b45309;
+    color: #ffffff;
+    border-color: #b45309;
+}
+
 .details {
     display: grid;
     grid-template-columns: repeat(3, 1fr);

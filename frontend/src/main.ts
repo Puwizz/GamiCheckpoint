@@ -4,6 +4,12 @@ import { CameraStreamAdapter } from './camera';
 import { TutorialCoordinator } from './tutorial-coordinator';
 import { VideoStepLoader, isVideoFullscreen, toggleVideoFullscreen, exitVideoFullscreenIfActive } from './video-loader';
 import {
+  VerificationApiClient,
+  classifyCameraError,
+  DEFAULT_BACKOFF_SCHEDULE_MS,
+  DEFAULT_PREDICT_TIMEOUT_MS,
+} from './verification-client';
+import {
   TOTAL_STEPS,
   STEPS,
   STEP_FOLD_GUIDES,
@@ -148,11 +154,17 @@ document.addEventListener('DOMContentLoaded', () => {
   const hudOverlay = new DetectionOverlayRenderer(detectionCanvas, webcam);
   const cameraAdapter = new CameraStreamAdapter(webcam);
   const videoLoader = new VideoStepLoader();
+  const verificationClient = new VerificationApiClient({
+    baseUrl: API_PREDICT_BASE,
+    timeoutMs: DEFAULT_PREDICT_TIMEOUT_MS,
+    backoffScheduleMs: DEFAULT_BACKOFF_SCHEDULE_MS,
+  });
 
   let predictTimerId: number | null = null;
   let isProcessing = false;
   let flowVersion = 0;
   let activePredictAbortController: AbortController | null = null;
+  let captureFailureCount = 0;
   let userSelectedDeviceId = '';
   let isVideoMuted = false;
 
@@ -189,6 +201,9 @@ document.addEventListener('DOMContentLoaded', () => {
     },
     onStepChange: (step: number) => {
       sessionEngine.setStep(step, tutor.getCompletedSteps());
+      if (!cameraAdapter.hasActiveStream() && step <= tutor.getTotalSteps()) {
+        sessionEngine.markIdle();
+      }
       updateCurrentStepUI();
       loadVideoForStep(step);
     },
@@ -288,17 +303,33 @@ document.addEventListener('DOMContentLoaded', () => {
     const statusTitle = resultDisplay.querySelector('.status-text h3') as HTMLElement | null;
     const statusDesc = resultDisplay.querySelector('.status-text p');
 
-    resultDisplay.className = `status-box ${status.kind}`;
+    const isRetryable = status.kind === 'error' && cameraAdapter.hasActiveStream();
+    resultDisplay.className = isRetryable ? `status-box ${status.kind} retryable` : `status-box ${status.kind}`;
+    if (isRetryable) {
+      resultDisplay.setAttribute('role', 'button');
+      resultDisplay.setAttribute('tabindex', '0');
+      resultDisplay.setAttribute('aria-label', 'ลองตรวจสอบอีกครั้ง');
+    } else {
+      resultDisplay.removeAttribute('role');
+      resultDisplay.removeAttribute('tabindex');
+      resultDisplay.removeAttribute('aria-label');
+    }
     if (statusIcon) statusIcon.textContent = status.icon;
     if (statusTitle) {
       statusTitle.textContent = status.title;
       statusTitle.style.color =
-        status.kind === 'correct' ? 'var(--color-bamboo)' : status.kind === 'incorrect' ? 'var(--color-accent)' : '';
+        status.kind === 'correct'
+          ? 'var(--color-bamboo)'
+          : status.kind === 'incorrect'
+            ? 'var(--color-accent)'
+            : status.kind === 'error'
+              ? '#b45309'
+              : '';
     }
     if (statusDesc) statusDesc.textContent = status.description;
 
     if (streakBarContainer && streakBarFill) {
-      if (streak > 0 && status.kind !== 'incorrect') {
+      if (streak > 0 && status.kind !== 'incorrect' && status.kind !== 'error') {
         streakBarContainer.classList.remove('hidden');
         const percent = Math.min(100, Math.round((streak / Math.max(1, requiredStreak)) * 100));
         streakBarFill.style.width = `${percent}%`;
@@ -307,6 +338,34 @@ document.addEventListener('DOMContentLoaded', () => {
         streakBarFill.style.width = '0%';
       }
     }
+  }
+
+  function retryAfterError(): void {
+    if (
+      sessionEngine.getState().verificationState === 'ERROR' &&
+      cameraAdapter.hasActiveStream()
+    ) {
+      captureFailureCount = 0;
+      verificationClient.resetBackoff();
+      sessionEngine.markDetecting();
+      setStatusBox({
+        kind: 'waiting',
+        icon: '...',
+        title: 'กำลังเชื่อมต่อใหม่...',
+        description: 'กำลังลองส่งภาพไปตรวจสอบอีกครั้ง',
+      });
+      scheduleNextPredict(50);
+    }
+  }
+
+  if (resultDisplay) {
+    resultDisplay.addEventListener('click', retryAfterError);
+    resultDisplay.addEventListener('keydown', (event: KeyboardEvent) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        retryAfterError();
+      }
+    });
   }
 
   function setCameraHint(message: string, variant: 'info' | 'success' | 'warning' = 'info'): void {
@@ -749,6 +808,9 @@ document.addEventListener('DOMContentLoaded', () => {
         setCameraHint(`กำลังสตรีมภาพจาก: ${actualLabel || selectedLabel}`, 'success');
       }
 
+      captureFailureCount = 0;
+      verificationClient.resetBackoff();
+      sessionEngine.markDetecting();
       clearPredictLoop();
       scheduleNextPredict(50);
     } catch (err: unknown) {
@@ -758,16 +820,11 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       console.error('Camera start error:', err);
       stopCamera();
-      let message = 'ไม่สามารถเข้าถึงกล้องได้ กรุณาตรวจสอบการอนุญาตสิทธิ์ในเบราว์เซอร์';
-      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
-        message = 'เบราว์เซอร์บล็อกการเข้าถึงกล้อง กรุณาคลิกไอคอนรูปแม่กุญแจที่แถบ URL และกด "อนุญาต (Allow)"';
-      } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
-        message = 'ไม่พบอุปกรณ์กล้องที่พร้อมใช้งาน กรุณาตรวจสอบการเชื่อมต่อกล้อง';
-      } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
-        message = 'กล้องกำลังถูกใช้งานโดยแอปพลิเคชันอื่น (เช่น Zoom, Teams, OBS หรือเบราว์เซอร์แท็บอื่น)';
-      }
-      showToast('warning', message);
-      setCameraHint(message, 'warning');
+      const camErr = classifyCameraError(err);
+      const errAction = sessionEngine.recordError('camera', camErr.message);
+      setStatusBox(errAction.status);
+      showToast('warning', camErr.message);
+      setCameraHint(camErr.message, 'warning');
     }
   }
 
@@ -778,6 +835,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     cameraAdapter.stop();
     clearPredictLoop();
+    captureFailureCount = 0;
+    verificationClient.resetBackoff();
+    sessionEngine.markIdle();
 
     hudOverlay.reset();
     if (roiMethodBadge) roiMethodBadge.classList.add('hidden');
@@ -842,12 +902,17 @@ document.addEventListener('DOMContentLoaded', () => {
     isProcessing = true;
     const reqStep = currentState.currentStep;
     const reqFlowVersion = flowVersion;
+    let nextDelayMs = PREDICT_DEBOUNCE_MS;
+    let shouldReschedule = true;
+    let requestController: AbortController | null = null;
 
     try {
       const { blob, quality, captureWidth, captureHeight } = await cameraAdapter.captureFrameBlob(640, 0.7);
       if (reqFlowVersion !== flowVersion || !cameraAdapter.hasActiveStream()) {
+        shouldReschedule = false;
         return;
       }
+      captureFailureCount = 0;
       const sourceDimensions =
         captureWidth > 0 && captureHeight > 0 ? { width: captureWidth, height: captureHeight } : undefined;
 
@@ -870,76 +935,50 @@ document.addEventListener('DOMContentLoaded', () => {
       if (activePredictAbortController) {
         activePredictAbortController.abort();
       }
-      activePredictAbortController = new AbortController();
+      requestController = new AbortController();
+      activePredictAbortController = requestController;
 
-      const formData = new FormData();
-      formData.append('file', blob, 'frame.jpg');
+      const outcome = await verificationClient.predict({
+        blob,
+        figureId: currentFigureId,
+        expectedStep: reqStep,
+        signal: requestController.signal,
+      });
 
-      const response = await fetch(
-        `${API_PREDICT_BASE}?figure=${encodeURIComponent(currentFigureId)}&expected_step=${encodeURIComponent(String(reqStep))}`,
-        {
-          method: 'POST',
-          body: formData,
-          signal: activePredictAbortController.signal,
-        }
-      );
-
-      if (!response.ok) {
-        let errorMsg = `Server error (${response.status})`;
-        try {
-          const errData = await response.json();
-          if (errData.error) {
-            errorMsg = errData.error;
-          } else if (errData.detail) {
-            errorMsg = typeof errData.detail === 'string' ? errData.detail : JSON.stringify(errData.detail);
-          }
-        } catch {
-          // ignore non-json response
+      if (!outcome.ok) {
+        if (outcome.aborted) {
+          shouldReschedule = false;
+          return;
         }
         if (
           reqStep !== sessionEngine.getState().currentStep ||
           reqFlowVersion !== flowVersion ||
           !cameraAdapter.hasActiveStream()
         ) {
+          shouldReschedule = false;
           return;
         }
-        console.warn('Prediction API error:', response.status, errorMsg);
-        sessionEngine.handleTransientError();
-        showToast('warning', errorMsg);
-        setStatusBox({
-          kind: 'incorrect',
-          icon: '!',
-          title: 'ไม่สามารถตรวจจับได้',
-          description: errorMsg,
-        });
+        nextDelayMs = outcome.nextDelayMs;
+        console.warn('Verification request failed:', outcome.source, outcome.statusCode, outcome.message);
+        const failures = verificationClient.getConsecutiveFailures();
+        if (failures === 1 || failures % 3 === 0) {
+          showToast('warning', outcome.message);
+        }
+        const errAction = sessionEngine.recordError(outcome.source, outcome.message);
+        setStatusBox(errAction.status);
         hudOverlay.clear();
         return;
       }
 
-      const data: VerificationResult = await response.json();
+      nextDelayMs = outcome.nextDelayMs;
+      const data: VerificationResult = outcome.data;
 
       if (
         reqStep !== sessionEngine.getState().currentStep ||
         reqFlowVersion !== flowVersion ||
         !cameraAdapter.hasActiveStream()
       ) {
-        return; // Stale frame
-      }
-
-      if (data.error) {
-        console.error('API Error:', data.error);
-        const decayedStreak = sessionEngine.handleTransientError();
-        showToast('warning', data.error);
-        setStatusBox(
-          {
-            kind: 'waiting',
-            icon: '!',
-            title: 'เกิดข้อผิดพลาดในการตรวจจับ',
-            description: data.error,
-          },
-          decayedStreak,
-        );
-        hudOverlay.clear();
+        shouldReschedule = false;
         return;
       }
 
@@ -1023,24 +1062,28 @@ document.addEventListener('DOMContentLoaded', () => {
         reqFlowVersion !== flowVersion ||
         !cameraAdapter.hasActiveStream()
       ) {
+        shouldReschedule = false;
         return;
       }
-      console.error('Fetch error:', err);
-      sessionEngine.handleTransientError();
-      showToast('warning', 'การเชื่อมต่อเซิร์ฟเวอร์ขัดข้อง กรุณาตรวจสอบสถานะเซิร์ฟเวอร์');
-      setStatusBox({
-        kind: 'incorrect',
-        icon: '!',
-        title: 'การเชื่อมต่อขัดข้อง',
-        description: 'ไม่สามารถติดต่อ AI Server ได้ กรุณาตรวจสอบสถานะเซิร์ฟเวอร์',
-      });
+      console.error('Unexpected capture error:', err);
+      captureFailureCount += 1;
+      const delayIdx = Math.min(captureFailureCount, DEFAULT_BACKOFF_SCHEDULE_MS.length - 1);
+      nextDelayMs = DEFAULT_BACKOFF_SCHEDULE_MS[delayIdx];
+      const errAction = sessionEngine.recordError('camera', 'เกิดข้อผิดพลาดระหว่างจับภาพจากกล้อง');
+      if (captureFailureCount === 1 || captureFailureCount % 3 === 0) {
+        showToast('warning', errAction.status.description);
+      }
+      setStatusBox(errAction.status);
       hudOverlay.clear();
     } finally {
+      if (requestController && activePredictAbortController === requestController) {
+        activePredictAbortController = null;
+      }
       isProcessing = false;
       const stateAfter = sessionEngine.getState();
       const totalSteps = tutor.getTotalSteps();
-      if (cameraAdapter.hasActiveStream() && stateAfter.currentStep <= totalSteps) {
-        scheduleNextPredict(PREDICT_DEBOUNCE_MS);
+      if (shouldReschedule && cameraAdapter.hasActiveStream() && stateAfter.currentStep <= totalSteps) {
+        scheduleNextPredict(nextDelayMs);
       }
     }
   }

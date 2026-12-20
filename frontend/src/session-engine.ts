@@ -8,9 +8,11 @@ import {
   getStepNumber,
   StepDefinition,
   StepMatchRule,
+  VerificationErrorSource,
+  VerificationState,
 } from './types';
 
-export type SessionStatusKind = 'waiting' | 'correct' | 'incorrect';
+export type SessionStatusKind = 'waiting' | 'correct' | 'incorrect' | 'error';
 
 export interface UIStatusState {
   kind: SessionStatusKind;
@@ -32,7 +34,8 @@ export type EvaluationAction =
   | { type: 'LOCKED_MISMATCH'; status: UIStatusState; tip: string; detectedStep: number; confidence: number; overlayState: 'tracking' | 'locked' }
   | { type: 'CONFIRMING'; status: UIStatusState; detectedStep: number; confidence: number; streak: number; requiredStreak: number; tip?: string }
   | { type: 'MATCH_SUCCESS'; status: UIStatusState; finishedStep: number; nextStep: number | null; confidence: number; verificationDelayMs: number }
-  | { type: 'ALL_COMPLETE'; status: UIStatusState; confidence: number; verificationDelayMs: number };
+  | { type: 'ALL_COMPLETE'; status: UIStatusState; confidence: number; verificationDelayMs: number }
+  | { type: 'ERROR'; source: VerificationErrorSource; status: UIStatusState; streak: number };
 
 export interface SessionEngineState {
   currentStep: number;
@@ -42,6 +45,26 @@ export interface SessionEngineState {
   matchStreakRequired: number;
   lastVerificationDelayMs: number | null;
   verificationDelaysMs: Record<number, number>;
+  verificationState: VerificationState;
+}
+
+export function formatVerificationErrorStatus(
+  source: VerificationErrorSource,
+  message: string,
+): UIStatusState {
+  const titleBySource: Record<VerificationErrorSource, string> = {
+    camera: 'เกิดข้อผิดพลาดกับกล้อง',
+    timeout: 'เซิร์ฟเวอร์ตอบสนองช้าเกินกำหนด',
+    network: 'การเชื่อมต่อขัดข้อง',
+    api: 'ไม่สามารถตรวจจับได้',
+    inference: 'ระบบประมวลผลขัดข้องชั่วคราว',
+  };
+  return {
+    kind: 'error',
+    icon: '!',
+    title: titleBySource[source],
+    description: message,
+  };
 }
 
 export function formatFrameNotReadyStatus(reason?: string): UIStatusState {
@@ -90,6 +113,7 @@ export class StepSessionEngine {
   private stepVerificationStartedAt: number | null = null;
   private lastVerificationDelayMs: number | null = null;
   private verificationDelaysMs: Record<number, number> = {};
+  private verificationState: VerificationState = 'IDLE';
 
   constructor(
     initialStep: number = 1,
@@ -153,6 +177,30 @@ export class StepSessionEngine {
       matchStreakRequired: this.matchStreakRequired,
       lastVerificationDelayMs: this.lastVerificationDelayMs,
       verificationDelaysMs: { ...this.verificationDelaysMs },
+      verificationState: this.verificationState,
+    };
+  }
+
+  public markIdle(): void {
+    this.verificationState = 'IDLE';
+    this.stepStreak = 0;
+    this.stepVerificationStartedAt = null;
+  }
+
+  public markDetecting(): void {
+    if (this.currentStep <= this.totalSteps) {
+      this.verificationState = 'DETECTING';
+    }
+  }
+
+  public recordError(source: VerificationErrorSource, message: string): EvaluationAction {
+    const streak = this.handleTransientError();
+    this.verificationState = 'ERROR';
+    return {
+      type: 'ERROR',
+      source,
+      status: formatVerificationErrorStatus(source, message),
+      streak,
     };
   }
 
@@ -164,6 +212,7 @@ export class StepSessionEngine {
     this.stepVerificationStartedAt = null;
     this.lastVerificationDelayMs = null;
     this.verificationDelaysMs = {};
+    this.verificationState = 'IDLE';
   }
 
   public setStep(step: number, completed?: number[]): void {
@@ -179,6 +228,7 @@ export class StepSessionEngine {
     this.stepStreak = 0;
     this.isAdvancing = false;
     this.stepVerificationStartedAt = null;
+    this.verificationState = this.currentStep > this.totalSteps ? 'VERIFIED' : 'WAITING';
   }
 
   public decayStreak(): number {
@@ -201,6 +251,7 @@ export class StepSessionEngine {
     this.stepStreak = 0;
     this.isAdvancing = false;
     this.stepVerificationStartedAt = null;
+    this.verificationState = this.currentStep > this.totalSteps ? 'VERIFIED' : 'WAITING';
   }
 
   private resolveMatchRule(data: VerificationResult): StepMatchRule {
@@ -228,6 +279,7 @@ export class StepSessionEngine {
 
   public evaluatePrediction(data: VerificationResult): EvaluationAction {
     if (this.isAdvancing) {
+      this.verificationState = 'VERIFIED';
       return {
         type: 'CONFIRMING',
         status: {
@@ -244,6 +296,7 @@ export class StepSessionEngine {
     }
 
     if (this.currentStep > this.totalSteps) {
+      this.verificationState = 'VERIFIED';
       return {
         type: 'ALL_COMPLETE',
         status: {
@@ -260,6 +313,7 @@ export class StepSessionEngine {
     // Frame not ready
     if (data.frame_ready === false) {
       this.decayStreak();
+      this.verificationState = 'WAITING';
       return {
         type: 'FRAME_NOT_READY',
         status: formatFrameNotReadyStatus(data.reason || data.recognition_reason),
@@ -269,6 +323,7 @@ export class StepSessionEngine {
     // Unrecognized or Non-Origami
     if (data.recognized === false) {
       this.decayStreak();
+      this.verificationState = 'WAITING';
       return {
         type: 'UNRECOGNIZED',
         status: this.formatUnrecognizedStatus(data),
@@ -281,6 +336,7 @@ export class StepSessionEngine {
     // Below display confidence
     if (confidence < MIN_DISPLAY_CONFIDENCE) {
       this.decayStreak();
+      this.verificationState = 'WAITING';
       return {
         type: 'LOW_CONFIDENCE',
         status: {
@@ -303,6 +359,7 @@ export class StepSessionEngine {
 
       // Special Handling for Step 6: Step 6 (Completed Crane) shares morphology with Step 5 (Head Fold).
       if (this.currentStep === 6 && detectedStep === 5) {
+        this.verificationState = 'WAITING';
         return {
           type: 'LOCKED_MISMATCH',
           status: {
@@ -320,6 +377,7 @@ export class StepSessionEngine {
 
       // Gentle transition if user shows previous step
       if (detectedStep === this.currentStep - 1) {
+        this.verificationState = 'WAITING';
         return {
           type: 'LOCKED_MISMATCH',
           status: {
@@ -336,6 +394,7 @@ export class StepSessionEngine {
       }
 
       // Hard locked mismatch
+      this.verificationState = 'REJECTED';
       const direction = detectedStep > this.currentStep ? 'ahead' : 'earlier';
       return {
         type: 'LOCKED_MISMATCH',
@@ -366,6 +425,7 @@ export class StepSessionEngine {
 
       if (confidence < matchRule.minConfidence || topGap < matchRule.minTopGap) {
         this.decayStreak();
+        this.verificationState = 'DETECTING';
         return {
           type: 'CONFIRMING',
           status: {
@@ -392,6 +452,7 @@ export class StepSessionEngine {
       this.verificationDelaysMs[finished] = delayMs;
       this.stepVerificationStartedAt = null;
       this.completedSteps.add(finished);
+      this.verificationState = 'VERIFIED';
 
       if (next === null) {
         this.currentStep = this.totalSteps + 1;
@@ -425,6 +486,7 @@ export class StepSessionEngine {
       };
     }
 
+    this.verificationState = 'DETECTING';
     return {
       type: 'CONFIRMING',
       status: {
