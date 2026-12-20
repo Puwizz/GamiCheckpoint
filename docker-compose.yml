@@ -6,7 +6,11 @@ services:
     image: gamisenpai:latest
     container_name: gamisenpai-app
     environment:
-      - APP_ENV=production
+      - APP_ENV=${APP_ENV:-production}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - CORS_ORIGINS=${CORS_ORIGINS:-}
+      - GAMISENPAI_MODEL_PATH=${GAMISENPAI_MODEL_PATH:-}
+      - INFERENCE_LOCK_TIMEOUT_SECONDS=${INFERENCE_LOCK_TIMEOUT_SECONDS:-5.0}
     ports:
       - "8000:8000"
     volumes:

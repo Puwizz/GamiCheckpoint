@@ -238,7 +238,7 @@ async def model_info(
 ):
     target_verifier = state.get_verifier(figure)
     return {
-        "task": "step-classification",
+        "task": "instance-segmentation",
         "figure": figure,
         "classes": state.get_classes(figure),
         "model_loaded": target_verifier is not None,

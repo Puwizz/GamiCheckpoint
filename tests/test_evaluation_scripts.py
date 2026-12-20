@@ -541,3 +541,81 @@ def test_eval_run10_empty_bg_returns_none_clean_rates(tmp_path):
     assert fp["clean_rate_at_025"] is None
     assert fp["clean_rate_at_050"] is None
 
+
+def test_analyze_run_errors_matching_and_categorization(tmp_path):
+    import scripts.evaluation.analyze_run_errors as err_mod
+
+    assert err_mod.compute_box_iou([0, 0, 10, 10], [0, 0, 10, 10]) == pytest.approx(1.0)
+    assert err_mod.compute_box_iou([0, 0, 10, 10], [20, 20, 30, 30]) == 0.0
+
+    lbl = tmp_path / "sample.txt"
+    lbl.write_text("2 0.1 0.2 0.5 0.2 0.5 0.8 0.1 0.8\n", encoding="utf-8")
+    parsed = err_mod.parse_yolo_seg_label(lbl, 100, 200)
+    assert parsed == [(2, [10.0, 40.0, 50.0, 160.0])]
+
+    tp_match = err_mod.match_predictions_to_gt(parsed, [(2, 0.9, [10.0, 40.0, 50.0, 160.0])])
+    assert len(tp_match["tps"]) == 1
+    assert len(tp_match["fps"]) == 0
+    assert len(tp_match["fns"]) == 0
+    assert err_mod.categorize_failure(parsed, [(2, 0.9, [10.0, 40.0, 50.0, 160.0])], tp_match, False) is None
+
+    wrong_match = err_mod.match_predictions_to_gt(parsed, [(3, 0.8, [10.0, 40.0, 50.0, 160.0])])
+    assert wrong_match["confusion_pairs"] == [(2, 3)]
+    assert err_mod.categorize_failure(parsed, [(3, 0.8, [10.0, 40.0, 50.0, 160.0])], wrong_match, False) == "FP_WRONG_CLASS"
+
+    bg_match = err_mod.match_predictions_to_gt([], [(0, 0.4, [0.0, 0.0, 10.0, 10.0])])
+    assert err_mod.categorize_failure([], [(0, 0.4, [0.0, 0.0, 10.0, 10.0])], bg_match, True) == "FP_BACKGROUND"
+
+    missed_match = err_mod.match_predictions_to_gt(parsed, [])
+    assert err_mod.categorize_failure(parsed, [], missed_match, False) == "FN_MISSED"
+
+
+def test_benchmark_temporal_verification_helpers():
+    import scripts.evaluation.benchmark_temporal_verification as temp_mod
+
+    assert temp_mod.extract_clip_and_frame_key(
+        "session_006_noon_floor__001__VID_20260912_164051_f000018_time000633.jpg"
+    ) == ("VID_20260912_164051", 18)
+    assert temp_mod.extract_clip_and_frame_key(
+        "session_004_train_blkwin_daylight__001__VID_20260827_162558_20260902_210841_011.jpg"
+    ) == ("VID_20260827_162558", 11)
+    assert temp_mod.extract_clip_and_frame_key(
+        "unseen_hn_VID_20261205_155127_f0042.jpg"
+    ) == ("VID_20261205_155127", 42)
+
+    preds = [
+        {"recognized": True, "step_number": 2, "confidence": 80.0, "top_gap": 20.0},
+        {"recognized": False, "step_number": None, "confidence": 0.0, "top_gap": 0.0},
+        {"recognized": True, "step_number": 2, "confidence": 82.0, "top_gap": 22.0},
+        {"recognized": True, "step_number": 2, "confidence": 85.0, "top_gap": 24.0},
+        {"recognized": True, "step_number": 2, "confidence": 90.0, "top_gap": 30.0},
+    ]
+    out = temp_mod.replay_clip_temporal(preds, target_step=2, match_streak_required=3, min_confidence=55.0, min_top_gap=12.0)
+    assert out == {"unlocked": True, "unlock_frame_idx": 4, "delay_frames": 5}
+
+    neg = temp_mod.replay_clip_temporal(preds, target_step=3, match_streak_required=3, min_confidence=55.0, min_top_gap=12.0)
+    assert neg["unlocked"] is False
+
+    summary = temp_mod.summarize_temporal_metrics([out], [neg], fps_estimate=5.0)
+    assert summary["step_verification_accuracy_pct"] == 100.0
+    assert summary["far_pct"] == 0.0
+    assert summary["frr_pct"] == 0.0
+    assert summary["mean_delay_frames"] == 5.0
+    assert summary["mean_delay_sec_at_fps"] == 1.0
+
+
+def test_benchmark_system_performance_helpers():
+    import scripts.evaluation.benchmark_system_performance as sys_mod
+
+    empty = sys_mod.summarize_latencies([])
+    assert empty["count"] == 0
+    assert empty["p50_ms"] is None
+
+    stats = sys_mod.summarize_latencies([10.0, 20.0, 30.0, 40.0, 50.0])
+    assert stats["count"] == 5
+    assert stats["mean_ms"] == 30.0
+    assert stats["p50_ms"] == 30.0
+    assert stats["min_ms"] == 10.0
+    assert stats["max_ms"] == 50.0
+    assert sys_mod.get_process_rss_mb() > 0.0
+
