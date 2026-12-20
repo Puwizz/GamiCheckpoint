@@ -1,5 +1,5 @@
 ﻿# configs/origami_yolo.yaml
-path: C:/Users/admin/OneDrive/Desktop/ACS_KMUTT/GamiSenpai/data/yolo_dataset
+path: data/yolo_dataset
 train: images/train
 val: images/val
 test: images/test

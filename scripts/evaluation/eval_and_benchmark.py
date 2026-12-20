@@ -15,13 +15,16 @@ Usage:
 """
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import numpy as np
+import yaml
 from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -139,19 +142,60 @@ def filter_unseen_bg_images(
     return unseen_paths, excluded_train_overlap
 
 
+def resolve_project_path(raw: str) -> Path:
+    candidate = Path(raw)
+    if candidate.is_absolute() or candidate.exists():
+        return candidate
+    root_candidate = ROOT / candidate
+    if root_candidate.exists():
+        return root_candidate
+    return candidate
+
+
+@contextmanager
+def resolved_ultralytics_yaml(data_yaml: Path):
+    temp_path: Optional[Path] = None
+    try:
+        if data_yaml.exists():
+            with open(data_yaml, "r", encoding="utf-8") as f:
+                cfg = yaml.safe_load(f)
+            if isinstance(cfg, dict) and isinstance(cfg.get("path"), str):
+                raw_path = Path(cfg["path"])
+                if not raw_path.is_absolute():
+                    resolved_root = (ROOT / raw_path).resolve()
+                    patched = dict(cfg)
+                    patched["path"] = resolved_root.as_posix()
+                    with tempfile.NamedTemporaryFile(
+                        mode="w",
+                        suffix=".yaml",
+                        delete=False,
+                        encoding="utf-8",
+                    ) as tmp:
+                        yaml.safe_dump(patched, tmp, sort_keys=False, allow_unicode=True)
+                        temp_path = Path(tmp.name)
+                    yield temp_path
+                    return
+        yield data_yaml
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
 def evaluate_split(model: YOLO, data_yaml: str, split: str, imgsz: int, device: str) -> dict:
     print(f"\n" + "=" * 60)
     print(f"Evaluating split: {split.upper()} on {model.model_name or 'model'}")
     print("=" * 60)
-    val_results = model.val(
-        data=data_yaml,
-        split=split,
-        imgsz=imgsz,
-        device=device,
-        plots=False,
-        workers=0,
-        save_json=False,
-    )
+    yaml_path = resolve_project_path(data_yaml)
+    with resolved_ultralytics_yaml(yaml_path) as effective_yaml:
+        val_results = model.val(
+            data=str(effective_yaml),
+            split=split,
+            imgsz=imgsz,
+            device=device,
+            plots=False,
+            workers=0,
+            save_json=False,
+        )
 
     box_map50 = float(val_results.box.map50) * 100
     box_map50_95 = float(val_results.box.map) * 100
@@ -351,15 +395,16 @@ def main():
     model_path = canonical
 
     raw_extra = getattr(args, "extra_bg_dir", None)
-    extra_bg_dir = Path(raw_extra.strip()) if isinstance(raw_extra, str) and raw_extra.strip() else None
+    extra_bg_dir = resolve_project_path(raw_extra.strip()) if isinstance(raw_extra, str) and raw_extra.strip() else None
+    data_yaml_path = resolve_project_path(args.data)
 
     print(f"[INFO] Evaluating model: {model_path}")
     model = YOLO(str(model_path))
-    val_metrics = evaluate_split(model, args.data, "val", args.imgsz, args.device)
-    test_metrics = evaluate_split(model, args.data, "test", args.imgsz, args.device)
+    val_metrics = evaluate_split(model, str(data_yaml_path), "val", args.imgsz, args.device)
+    test_metrics = evaluate_split(model, str(data_yaml_path), "test", args.imgsz, args.device)
     fp_metrics = benchmark_background_suppression(
         model,
-        Path(args.data),
+        data_yaml_path,
         args.imgsz,
         args.device,
         extra_bg_dir=extra_bg_dir,

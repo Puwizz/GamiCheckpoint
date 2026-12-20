@@ -2,6 +2,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 import pytest
 
+import scripts.dataset.prepare_v4_bg_dataset as prep_v4_module
 import scripts.evaluation.audit_dataset_leakage as audit_module
 import scripts.evaluation.eval_and_benchmark as eval_bench_module
 import scripts.evaluation.eval_and_benchmark_run10 as eval_run10_module
@@ -331,4 +332,105 @@ def test_benchmark_background_suppression_captures_sub_010_max_conf(tmp_path):
     assert fp["detections_at_050"] == 0
     assert fp["clean_rate_at_025"] == 100.0
     assert fp["clean_rate_at_050"] == 100.0
+
+
+def test_all_config_yamls_use_portable_relative_paths():
+    import yaml
+
+    configs_dir = Path(__file__).resolve().parents[1] / "configs"
+    yaml_files = sorted(configs_dir.glob("*.yaml"))
+    assert len(yaml_files) >= 1
+
+    forbidden = ("C:/", "C:\\", "OneDrive", "/Users/")
+    for yaml_file in yaml_files:
+        text = yaml_file.read_text(encoding="utf-8")
+        for token in forbidden:
+            assert token not in text, f"Non-portable path token {token!r} found in {yaml_file.name}"
+
+    v4_cfg = yaml.safe_load((configs_dir / "origami_seg_v4_bg_balanced.yaml").read_text(encoding="utf-8"))
+    assert v4_cfg["path"] == "data/origami_seg_v4_bg_balanced"
+
+
+def test_prepare_v4_bg_dataset_to_portable_path(tmp_path):
+    root = tmp_path / "repo"
+    inside = root / "data" / "origami_seg_v4_bg_balanced"
+    outside = tmp_path / "external_dataset"
+    inside.mkdir(parents=True)
+    outside.mkdir(parents=True)
+
+    assert prep_v4_module.to_portable_path(inside, root=root) == "data/origami_seg_v4_bg_balanced"
+    assert prep_v4_module.to_portable_path(outside, root=root) == outside.resolve().as_posix()
+
+
+def test_audit_dataset_leakage_main_resolves_relative_paths_from_non_root_cwd(monkeypatch, tmp_path):
+    ds_dir = tmp_path / "data" / "ds"
+    bench_dir = tmp_path / "data" / "bench"
+    ds_dir.mkdir(parents=True)
+    bench_dir.mkdir(parents=True)
+    other_cwd = tmp_path / "nested" / "dir"
+    other_cwd.mkdir(parents=True)
+
+    captured = {}
+
+    def fake_audit(target, benchmark_bg_dir=None):
+        captured["target"] = target
+        captured["benchmark_bg_dir"] = benchmark_bg_dir
+        return True
+
+    mock_args = MagicMock(dir="data/ds", benchmark_bg_dir="data/bench")
+    monkeypatch.setattr(audit_module, "ROOT", tmp_path)
+    monkeypatch.setattr(audit_module, "parse_args", lambda: mock_args)
+    monkeypatch.setattr(audit_module, "audit_dataset", fake_audit)
+    monkeypatch.chdir(other_cwd)
+
+    with pytest.raises(SystemExit) as exc_info:
+        audit_module.main()
+
+    assert exc_info.value.code == 0
+    assert captured["target"] == ds_dir
+    assert captured["benchmark_bg_dir"] == bench_dir
+
+
+def test_eval_and_benchmark_resolved_ultralytics_yaml_from_non_root_cwd(monkeypatch, tmp_path):
+    import yaml
+
+    ds_dir = tmp_path / "data" / "ds"
+    ds_dir.mkdir(parents=True)
+    cfg_dir = tmp_path / "configs"
+    cfg_dir.mkdir(parents=True)
+    data_yaml = cfg_dir / "rel.yaml"
+    data_yaml.write_text("path: data/ds\ntrain: images/train\nval: images/val\ntest: images/test\n", encoding="utf-8")
+
+    other_cwd = tmp_path / "scripts" / "evaluation"
+    other_cwd.mkdir(parents=True)
+    monkeypatch.setattr(eval_bench_module, "ROOT", tmp_path)
+    monkeypatch.chdir(other_cwd)
+
+    seen_yaml = {}
+
+    class FakeMetric:
+        map50 = 0.9
+        map = 0.8
+        mp = 0.95
+        mr = 0.85
+
+    class FakeResults:
+        box = FakeMetric()
+        seg = FakeMetric()
+        names = {0: "Chk1"}
+
+    class FakeModel:
+        model_name = "fake"
+
+        def val(self, data, split, imgsz, device, plots, workers, save_json):
+            p = Path(data)
+            seen_yaml["path_obj"] = p
+            seen_yaml["parsed"] = yaml.safe_load(p.read_text(encoding="utf-8"))
+            return FakeResults()
+
+    metrics = eval_bench_module.evaluate_split(FakeModel(), "configs/rel.yaml", "val", 640, "cpu")
+    assert metrics["seg_mAP50"] == 90.0
+    assert seen_yaml["parsed"]["path"] == ds_dir.resolve().as_posix()
+    assert seen_yaml["path_obj"] != data_yaml
+    assert not seen_yaml["path_obj"].exists()
 
