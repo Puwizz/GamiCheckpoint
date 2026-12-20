@@ -64,9 +64,18 @@ export interface VerificationApiClientOptions {
 
 function parseRetryAfterMs(headerValue: string | null): number | null {
   if (!headerValue) return null;
-  const seconds = Number(headerValue.trim());
-  if (!Number.isFinite(seconds) || seconds <= 0) return null;
-  return Math.min(10000, Math.max(150, Math.round(seconds * 1000)));
+  const trimmed = headerValue.trim();
+  if (!trimmed) return null;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds)) {
+    if (seconds <= 0) return null;
+    return Math.min(10000, Math.max(150, Math.round(seconds * 1000)));
+  }
+  const dateMs = Date.parse(trimmed);
+  if (!Number.isFinite(dateMs)) return null;
+  const deltaMs = dateMs - Date.now();
+  if (deltaMs <= 0) return null;
+  return Math.min(10000, Math.max(150, Math.round(deltaMs)));
 }
 
 export class VerificationApiClient {
@@ -80,11 +89,15 @@ export class VerificationApiClient {
 
   constructor(options: VerificationApiClientOptions = {}) {
     this.baseUrl = options.baseUrl ?? '/api/predict';
-    this.timeoutMs = options.timeoutMs ?? DEFAULT_PREDICT_TIMEOUT_MS;
+    this.timeoutMs =
+      options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+        ? options.timeoutMs
+        : DEFAULT_PREDICT_TIMEOUT_MS;
+    const validSchedule = (options.backoffScheduleMs ?? []).filter(
+      (ms) => typeof ms === 'number' && Number.isFinite(ms) && ms > 0,
+    );
     this.backoffScheduleMs =
-      options.backoffScheduleMs && options.backoffScheduleMs.length > 0
-        ? [...options.backoffScheduleMs]
-        : [...DEFAULT_BACKOFF_SCHEDULE_MS];
+      validSchedule.length > 0 ? validSchedule : [...DEFAULT_BACKOFF_SCHEDULE_MS];
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.setTimeoutImpl = options.setTimeoutImpl ?? ((handler, ms) => setTimeout(handler, ms));
     this.clearTimeoutImpl = options.clearTimeoutImpl ?? ((id) => clearTimeout(id));
@@ -157,7 +170,16 @@ export class VerificationApiClient {
                 ? errData.detail
                 : JSON.stringify(errData.detail);
           }
-        } catch {
+        } catch (parseErr: unknown) {
+          const parseErrName = (parseErr as { name?: string })?.name;
+          if (
+            externalAborted ||
+            timedOut ||
+            options.signal?.aborted ||
+            parseErrName === 'AbortError'
+          ) {
+            throw parseErr;
+          }
           errorMsg = `Server error (${response.status})`;
         }
 
@@ -174,7 +196,41 @@ export class VerificationApiClient {
         };
       }
 
-      const data = (await response.json()) as VerificationResult;
+      let rawData: unknown;
+      try {
+        rawData = await response.json();
+      } catch (parseErr: unknown) {
+        const parseErrName = (parseErr as { name?: string })?.name;
+        if (
+          externalAborted ||
+          timedOut ||
+          options.signal?.aborted ||
+          parseErrName === 'AbortError'
+        ) {
+          throw parseErr;
+        }
+        return {
+          ok: false,
+          aborted: false,
+          source: 'api',
+          message: 'ข้อมูลตอบกลับจากเซิร์ฟเวอร์ไม่ถูกต้อง',
+          statusCode: response.status,
+          nextDelayMs: this.recordFailure(),
+        };
+      }
+
+      if (rawData === null || typeof rawData !== 'object' || Array.isArray(rawData)) {
+        return {
+          ok: false,
+          aborted: false,
+          source: 'api',
+          message: 'ข้อมูลตอบกลับจากเซิร์ฟเวอร์ไม่ถูกต้อง',
+          statusCode: response.status,
+          nextDelayMs: this.recordFailure(),
+        };
+      }
+
+      const data = rawData as VerificationResult;
       if (data.error) {
         return {
           ok: false,

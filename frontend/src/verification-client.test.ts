@@ -166,6 +166,91 @@ describe('VerificationApiClient', () => {
       expect(outcome.message).toBe('model execution failed');
     }
   });
+
+  it('rethrows abort during !response.ok body parsing without counting failure', async () => {
+    const controller = new AbortController();
+    const abortErr = new Error('aborted');
+    abortErr.name = 'AbortError';
+    const response = {
+      ok: false,
+      status: 503,
+      headers: new Headers(),
+      json: () => {
+        controller.abort();
+        return Promise.reject(abortErr);
+      },
+    } as unknown as Response;
+
+    const client = new VerificationApiClient({
+      fetchImpl: vi.fn().mockResolvedValueOnce(response) as unknown as typeof fetch,
+    });
+    const outcome = await client.predict({
+      blob: makeBlob(),
+      figureId: 'crane',
+      expectedStep: 1,
+      signal: controller.signal,
+    });
+    expect(outcome).toEqual({ ok: false, aborted: true });
+    expect(client.getConsecutiveFailures()).toBe(0);
+  });
+
+  it('classifies malformed or non-object 200 OK body as api error instead of network', async () => {
+    const badJsonResponse = new Response('<html>oops</html>', {
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+    });
+    const nullJsonResponse = makeJsonResponse(null, 200);
+    const arrayJsonResponse = makeJsonResponse([1, 2, 3], 200);
+
+    const client = new VerificationApiClient({
+      fetchImpl: vi
+        .fn()
+        .mockResolvedValueOnce(badJsonResponse)
+        .mockResolvedValueOnce(nullJsonResponse)
+        .mockResolvedValueOnce(arrayJsonResponse) as unknown as typeof fetch,
+    });
+
+    for (let i = 0; i < 3; i += 1) {
+      const outcome = await client.predict({ blob: makeBlob(), figureId: 'crane', expectedStep: 1 });
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok && !outcome.aborted) {
+        expect(outcome.source).toBe('api');
+        expect(outcome.message).toContain('ไม่ถูกต้อง');
+      }
+    }
+    expect(client.getConsecutiveFailures()).toBe(3);
+  });
+
+  it('clamps numeric and HTTP-date Retry-After headers and validates constructor options', async () => {
+    const futureDate = new Date(Date.now() + 20_000).toUTCString();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(makeJsonResponse({ detail: 'busy' }, 503, { 'Retry-After': '0.1' }))
+      .mockResolvedValueOnce(makeJsonResponse({ detail: 'busy' }, 503, { 'Retry-After': '99' }))
+      .mockResolvedValueOnce(makeJsonResponse({ detail: 'busy' }, 503, { 'Retry-After': futureDate }));
+
+    const client = new VerificationApiClient({
+      timeoutMs: -10,
+      backoffScheduleMs: [-1, 0, Number.NaN],
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    const r1 = await client.predict({ blob: makeBlob(), figureId: 'crane', expectedStep: 1 });
+    expect(r1.ok === false && !r1.aborted && r1.nextDelayMs).toBe(500);
+
+    const r2 = await client.predict({ blob: makeBlob(), figureId: 'crane', expectedStep: 1 });
+    expect(r2.ok === false && !r2.aborted && r2.nextDelayMs).toBe(10000);
+
+    const r3 = await client.predict({ blob: makeBlob(), figureId: 'crane', expectedStep: 1 });
+    expect(r3.ok === false && !r3.aborted && r3.nextDelayMs).toBe(10000);
+
+    const singleBackoffClient = new VerificationApiClient({
+      backoffScheduleMs: [400],
+      fetchImpl: vi.fn().mockRejectedValue(new TypeError('offline')) as unknown as typeof fetch,
+    });
+    const s1 = await singleBackoffClient.predict({ blob: makeBlob(), figureId: 'crane', expectedStep: 1 });
+    expect(s1.ok === false && !s1.aborted && s1.nextDelayMs).toBe(400);
+  });
 });
 
 describe('classifyCameraError', () => {

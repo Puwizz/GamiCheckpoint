@@ -839,6 +839,11 @@ describe('StepSessionEngine (Deep Module Contract)', () => {
 
     engine.markIdle();
     expect(engine.getState().verificationState).toBe('IDLE');
+
+    engine.setStep(7);
+    expect(engine.getState().verificationState).toBe('VERIFIED');
+    engine.markDetecting();
+    expect(engine.getState().verificationState).toBe('VERIFIED');
   });
 });
 

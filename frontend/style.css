@@ -1403,13 +1403,21 @@ main {
 .status-box.error {
     background: #fffbeb;
     border-color: #d97706;
+}
+
+.status-box.error.retryable {
     cursor: pointer;
 }
 
+.status-box.error.retryable:focus-visible {
+    outline: 2px solid #b45309;
+    outline-offset: 2px;
+}
+
 .status-box.error .status-icon {
-    background: #d97706;
+    background: #b45309;
     color: #ffffff;
-    border-color: #d97706;
+    border-color: #b45309;
 }
 
 .details {
