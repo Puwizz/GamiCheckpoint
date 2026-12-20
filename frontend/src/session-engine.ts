@@ -204,35 +204,37 @@ export class StepSessionEngine {
   }
 
   private resolveMatchRule(data: VerificationResult): StepMatchRule {
-    const configured = this.stepMatchRules[this.currentStep];
-    if (configured) {
-      return configured;
-    }
+    const baseRule =
+      this.stepMatchRules[this.currentStep] ||
+      STEP_MATCH_RULES[this.currentStep] || { minConfidence: 55, minTopGap: 8 };
     const apiThresholds = data.recognition_thresholds;
-    if (
-      apiThresholds &&
+    if (!apiThresholds) {
+      return baseRule;
+    }
+    const minConfidence =
       typeof apiThresholds.min_confidence === 'number' &&
       Number.isFinite(apiThresholds.min_confidence) &&
+      apiThresholds.min_confidence >= 0
+        ? Math.min(100, apiThresholds.min_confidence)
+        : baseRule.minConfidence;
+    const minTopGap =
       typeof apiThresholds.min_top_gap === 'number' &&
-      Number.isFinite(apiThresholds.min_top_gap)
-    ) {
-      return {
-        minConfidence: apiThresholds.min_confidence,
-        minTopGap: apiThresholds.min_top_gap,
-      };
-    }
-    return STEP_MATCH_RULES[this.currentStep] || { minConfidence: 55, minTopGap: 12 };
+      Number.isFinite(apiThresholds.min_top_gap) &&
+      apiThresholds.min_top_gap >= 0
+        ? Math.min(100, apiThresholds.min_top_gap)
+        : baseRule.minTopGap;
+    return { minConfidence, minTopGap };
   }
 
   public evaluatePrediction(data: VerificationResult): EvaluationAction {
-    if (this.isAdvancing || this.completedSteps.has(this.currentStep)) {
+    if (this.isAdvancing) {
       return {
         type: 'CONFIRMING',
         status: {
           kind: 'waiting',
           icon: '...',
-          title: `Step ${this.currentStep} unlocked`,
-          description: 'Transitioning to next step...',
+          title: `ขั้นตอนที่ ${this.currentStep} ผ่านแล้ว`,
+          description: 'กำลังเปลี่ยนไปยังขั้นตอนถัดไป...',
         },
         detectedStep: this.currentStep,
         confidence: 0,
@@ -352,8 +354,9 @@ export class StepSessionEngine {
       };
     }
 
+    const nowMs = this.now();
     if (this.stepStreak === 0 && this.stepVerificationStartedAt === null) {
-      this.stepVerificationStartedAt = this.now();
+      this.stepVerificationStartedAt = nowMs;
     }
     this.stepStreak = Math.min(this.matchStreakRequired, this.stepStreak + 1);
 
@@ -381,7 +384,7 @@ export class StepSessionEngine {
 
       const delayMs =
         this.stepVerificationStartedAt !== null
-          ? Math.max(0, this.now() - this.stepVerificationStartedAt)
+          ? Math.max(0, nowMs - this.stepVerificationStartedAt)
           : 0;
       const finished = this.currentStep;
       const next = finished === this.totalSteps ? null : finished + 1;

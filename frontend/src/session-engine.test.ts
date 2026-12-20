@@ -440,8 +440,43 @@ describe('StepSessionEngine (Deep Module Contract)', () => {
     expect(customEngine.getRequiredStreak()).toBe(3);
   });
 
-  it('enforces configured stepMatchRules and falls back to API recognition_thresholds', () => {
+  it('treats API recognition_thresholds as authoritative and falls back to stepMatchRules', () => {
     const configuredEngine = new StepSessionEngine(2, 6, STEPS, {
+      stepMatchRules: {
+        2: { minConfidence: 62, minTopGap: 15 },
+      },
+    });
+    const belowApiDynamicGuard: VerificationResult = {
+      recognized: true,
+      step: 'Chk2',
+      step_number: 2,
+      confidence: 80,
+      top_gap: 20,
+      recognition_thresholds: { min_confidence: 85, min_top_gap: 12 },
+    };
+
+    configuredEngine.evaluatePrediction(belowApiDynamicGuard);
+    configuredEngine.evaluatePrediction(belowApiDynamicGuard);
+    expect(configuredEngine.evaluatePrediction(belowApiDynamicGuard).type).toBe('CONFIRMING');
+
+    const partialApiEngine = new StepSessionEngine(2, 6, STEPS, {
+      stepMatchRules: {
+        2: { minConfidence: 62, minTopGap: 15 },
+      },
+    });
+    const partialApiData: VerificationResult = {
+      recognized: true,
+      step: 'Chk2',
+      step_number: 2,
+      confidence: 65,
+      top_gap: 10,
+      recognition_thresholds: { min_confidence: 55, min_top_gap: Number.NaN },
+    };
+    partialApiEngine.evaluatePrediction(partialApiData);
+    partialApiEngine.evaluatePrediction(partialApiData);
+    expect(partialApiEngine.evaluatePrediction(partialApiData).type).toBe('CONFIRMING');
+
+    const offlineEngine = new StepSessionEngine(2, 6, STEPS, {
       stepMatchRules: {
         2: { minConfidence: 62, minTopGap: 15 },
       },
@@ -452,35 +487,16 @@ describe('StepSessionEngine (Deep Module Contract)', () => {
       step_number: 2,
       confidence: 58,
       top_gap: 20,
-      recognition_thresholds: { min_confidence: 50, min_top_gap: 8 },
     };
+    offlineEngine.evaluatePrediction(belowConfigured);
+    offlineEngine.evaluatePrediction(belowConfigured);
+    expect(offlineEngine.evaluatePrediction(belowConfigured).type).toBe('CONFIRMING');
 
-    configuredEngine.evaluatePrediction(belowConfigured);
-    configuredEngine.evaluatePrediction(belowConfigured);
-    const blocked = configuredEngine.evaluatePrediction(belowConfigured);
-    expect(blocked.type).toBe('CONFIRMING');
-
-    const fallbackEngine = new StepSessionEngine(2, 6, STEPS);
-    const belowApiThreshold: VerificationResult = {
-      recognized: true,
-      step: 'Chk2',
-      step_number: 2,
-      confidence: 65,
-      top_gap: 10,
-      recognition_thresholds: { min_confidence: 60, min_top_gap: 14 },
+    const aboveConfigured: VerificationResult = {
+      ...belowConfigured,
+      confidence: 64,
     };
-
-    fallbackEngine.evaluatePrediction(belowApiThreshold);
-    fallbackEngine.evaluatePrediction(belowApiThreshold);
-    const apiBlocked = fallbackEngine.evaluatePrediction(belowApiThreshold);
-    expect(apiBlocked.type).toBe('CONFIRMING');
-
-    const aboveApiThreshold: VerificationResult = {
-      ...belowApiThreshold,
-      top_gap: 16,
-    };
-    const apiPassed = fallbackEngine.evaluatePrediction(aboveApiThreshold);
-    expect(apiPassed.type).toBe('MATCH_SUCCESS');
+    expect(offlineEngine.evaluatePrediction(aboveConfigured).type).toBe('MATCH_SUCCESS');
   });
 
   it('handles noisy flickering sequences and rejects wrong-step interruptions', () => {
@@ -618,6 +634,163 @@ describe('StepSessionEngine (Deep Module Contract)', () => {
       5: 450,
       6: 800,
     });
+  });
+
+  it('allows re-verification when setStep targets a completed step without soft-locking', () => {
+    engine.setStep(2, [1, 2]);
+    const step2Match: VerificationResult = {
+      recognized: true,
+      step: 'Chk2',
+      step_number: 2,
+      confidence: 85,
+      top_gap: 20,
+    };
+
+    const a1 = engine.evaluatePrediction(step2Match);
+    expect(a1.type).toBe('CONFIRMING');
+    if (a1.type === 'CONFIRMING') {
+      expect(a1.streak).toBe(1);
+    }
+    expect(engine.evaluatePrediction(step2Match).type).toBe('CONFIRMING');
+    expect(engine.evaluatePrediction(step2Match).type).toBe('MATCH_SUCCESS');
+  });
+
+  it('validates bounds and defaults in buildStepMatchRulesFromFigure', () => {
+    const baseFigure: OrigamiFigureDetail = {
+      id: 'frog',
+      title_th: 'กบ',
+      title_en: 'Frog',
+      description_th: 'ทดสอบ',
+      description_en: 'Test',
+      status: 'coming_soon',
+      difficulty: 'ง่าย',
+      difficulty_level: 1,
+      estimated_minutes: 5,
+      thumbnail: '/frog.png',
+      icon: 'frog',
+      total_steps: 4,
+      conf_threshold: -0.2,
+      min_top_gap: Number.NaN,
+      steps: [
+        {
+          step_number: 1,
+          class_name: 'Chk1',
+          name_en: 'One',
+          name_th: 'หนึ่ง',
+          fold_tip: 'a',
+          checkpoint_tip: 'b',
+          reference_description: 'c',
+          video_url: '/1.mp4',
+          fallback_image_url: '/1.jpg',
+          min_confidence: 150,
+        },
+        {
+          step_number: 2,
+          class_name: 'Chk2',
+          name_en: 'Two',
+          name_th: 'สอง',
+          fold_tip: 'a',
+          checkpoint_tip: 'b',
+          reference_description: 'c',
+          video_url: '/2.mp4',
+          fallback_image_url: '/2.jpg',
+          min_confidence: 1,
+        },
+        {
+          step_number: 3,
+          class_name: 'Chk3',
+          name_en: 'Three',
+          name_th: 'สาม',
+          fold_tip: 'a',
+          checkpoint_tip: 'b',
+          reference_description: 'c',
+          video_url: '/3.mp4',
+          fallback_image_url: '/3.jpg',
+          min_confidence: 0,
+        },
+        {
+          step_number: 4,
+          class_name: 'Chk4',
+          name_en: 'Four',
+          name_th: 'สี่',
+          fold_tip: 'a',
+          checkpoint_tip: 'b',
+          reference_description: 'c',
+          video_url: '/4.mp4',
+          fallback_image_url: '/4.jpg',
+          min_confidence: -5,
+        },
+        {
+          step_number: 0,
+          class_name: 'Invalid',
+          name_en: 'Invalid',
+          name_th: 'ไม่ถูกต้อง',
+          fold_tip: 'a',
+          checkpoint_tip: 'b',
+          reference_description: 'c',
+          video_url: '/0.mp4',
+          fallback_image_url: '/0.jpg',
+        },
+      ],
+    };
+
+    expect(buildStepMatchRulesFromFigure(baseFigure)).toEqual({
+      1: { minConfidence: 100, minTopGap: 8 },
+      2: { minConfidence: 100, minTopGap: 8 },
+      3: { minConfidence: 0, minTopGap: 8 },
+      4: { minConfidence: 55, minTopGap: 8 },
+    });
+
+    const malformed = { ...baseFigure, steps: null as unknown as OrigamiFigureDetail['steps'] };
+    expect(buildStepMatchRulesFromFigure(malformed)).toEqual({});
+  });
+
+  it('supports single-frame unlock with zero delay and clamps invalid matchStreakRequired', () => {
+    let ticks = 0;
+    const singleFrameEngine = new StepSessionEngine(1, 6, STEPS, {
+      matchStreakRequired: 1,
+      now: () => {
+        ticks += 1;
+        return ticks * 1000;
+      },
+    });
+    const match: VerificationResult = {
+      recognized: true,
+      step: 'Chk1',
+      step_number: 1,
+      confidence: 85,
+      top_gap: 20,
+    };
+
+    const result = singleFrameEngine.evaluatePrediction(match);
+    expect(result.type).toBe('MATCH_SUCCESS');
+    if (result.type === 'MATCH_SUCCESS') {
+      expect(result.verificationDelayMs).toBe(0);
+    }
+
+    const zeroEngine = new StepSessionEngine(1, 6, STEPS, { matchStreakRequired: 0 });
+    expect(zeroEngine.getRequiredStreak()).toBe(1);
+    const nanEngine = new StepSessionEngine(1, 6, STEPS, { matchStreakRequired: Number.NaN });
+    expect(nanEngine.getRequiredStreak()).toBe(3);
+  });
+
+  it('partially decays streak on handleTransientError when streak >= 2', () => {
+    const match: VerificationResult = {
+      recognized: true,
+      step: 'Chk1',
+      step_number: 1,
+      confidence: 85,
+      top_gap: 20,
+    };
+    engine.evaluatePrediction(match);
+    engine.evaluatePrediction(match);
+    expect(engine.getState().stepStreak).toBe(2);
+
+    expect(engine.handleTransientError()).toBe(1);
+    expect(engine.getState().stepStreak).toBe(1);
+
+    expect(engine.evaluatePrediction(match).type).toBe('CONFIRMING');
+    expect(engine.evaluatePrediction(match).type).toBe('MATCH_SUCCESS');
   });
 });
 

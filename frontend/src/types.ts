@@ -239,29 +239,36 @@ export interface OrigamiFigureDetail extends OrigamiFigureSummary {
   steps: FigureStepDetail[];
 }
 
+function normalizePercentThreshold(raw: unknown, fallback: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return fallback;
+  }
+  const scaled = raw <= 1 ? raw * 100 : raw;
+  return Math.min(100, scaled);
+}
+
+function normalizeGapThreshold(raw: unknown, fallback: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return fallback;
+  }
+  return Math.min(100, raw);
+}
+
 export function buildStepMatchRulesFromFigure(
   fig: OrigamiFigureDetail,
 ): Record<number, StepMatchRule> {
-  const figMinConf =
-    typeof fig.conf_threshold === 'number' && Number.isFinite(fig.conf_threshold)
-      ? fig.conf_threshold <= 1
-        ? fig.conf_threshold * 100
-        : fig.conf_threshold
-      : 55;
-  const minTopGap =
-    typeof fig.min_top_gap === 'number' && Number.isFinite(fig.min_top_gap)
-      ? fig.min_top_gap
-      : 12;
+  if (!Array.isArray(fig.steps)) {
+    return {};
+  }
+  const figMinConf = normalizePercentThreshold(fig.conf_threshold, 55);
+  const minTopGap = normalizeGapThreshold(fig.min_top_gap, 8);
 
   const rules: Record<number, StepMatchRule> = {};
   for (const step of fig.steps) {
-    const rawStepConf = step.min_confidence;
-    const minConfidence =
-      typeof rawStepConf === 'number' && Number.isFinite(rawStepConf)
-        ? rawStepConf <= 1
-          ? rawStepConf * 100
-          : rawStepConf
-        : figMinConf;
+    if (!Number.isInteger(step.step_number) || step.step_number < 1) {
+      continue;
+    }
+    const minConfidence = normalizePercentThreshold(step.min_confidence, figMinConf);
     rules[step.step_number] = { minConfidence, minTopGap };
   }
   return rules;

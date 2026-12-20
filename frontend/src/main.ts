@@ -896,7 +896,11 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch {
           // ignore non-json response
         }
-        if (reqFlowVersion !== flowVersion || !cameraAdapter.hasActiveStream()) {
+        if (
+          reqStep !== sessionEngine.getState().currentStep ||
+          reqFlowVersion !== flowVersion ||
+          !cameraAdapter.hasActiveStream()
+        ) {
           return;
         }
         console.warn('Prediction API error:', response.status, errorMsg);
@@ -924,8 +928,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
       if (data.error) {
         console.error('API Error:', data.error);
-        sessionEngine.handleTransientError();
+        const decayedStreak = sessionEngine.handleTransientError();
         showToast('warning', data.error);
+        setStatusBox(
+          {
+            kind: 'waiting',
+            icon: '!',
+            title: 'เกิดข้อผิดพลาดในการตรวจจับ',
+            description: data.error,
+          },
+          decayedStreak,
+        );
         hudOverlay.clear();
         return;
       }
@@ -1004,7 +1017,12 @@ document.addEventListener('DOMContentLoaded', () => {
           break;
       }
     } catch (err: any) {
-      if (err?.name === 'AbortError' || reqFlowVersion !== flowVersion || !cameraAdapter.hasActiveStream()) {
+      if (
+        err?.name === 'AbortError' ||
+        reqStep !== sessionEngine.getState().currentStep ||
+        reqFlowVersion !== flowVersion ||
+        !cameraAdapter.hasActiveStream()
+      ) {
         return;
       }
       console.error('Fetch error:', err);
