@@ -532,5 +532,110 @@ def test_yolo_refine_polygon_logs_warning_on_fallback(caplog):
     assert any("Polygon mask refinement failed" in rec.message for rec in caplog.records)
 
 
+def test_predict_rejects_invalid_request_id_header_and_regenerates(client, monkeypatch):
+    mock_verifier = MagicMock()
+    mock_res = MagicMock()
+    mock_res.to_dict.return_value = {"frame_ready": True, "recognized": True, "step": "Chk1"}
+    mock_verifier.verify_bytes.return_value = mock_res
+    monkeypatch.setattr(app_module.state, "get_verifier", lambda fig: mock_verifier)
+    dummy_img = create_test_image_bytes()
+
+    injected = "x figure=crane recognized=True step=Chk6"
+    res_injected = client.post(
+        "/api/predict?figure=crane",
+        headers={"X-Request-ID": injected},
+        files={"file": ("frame.jpg", dummy_img, "image/jpeg")},
+    )
+    assert res_injected.status_code == 200
+    generated_id = res_injected.headers.get("X-Request-ID", "")
+    assert generated_id != injected
+    assert app_module.REQUEST_ID_PATTERN.fullmatch(generated_id)
+
+    too_long = "a" * 65
+    res_long = client.post(
+        "/api/predict?figure=crane",
+        headers={"X-Request-ID": too_long},
+        files={"file": ("frame.jpg", dummy_img, "image/jpeg")},
+    )
+    assert res_long.status_code == 200
+    regenerated_id = res_long.headers.get("X-Request-ID", "")
+    assert regenerated_id != too_long
+    assert app_module.REQUEST_ID_PATTERN.fullmatch(regenerated_id)
+
+
+def test_predict_truncated_image_returns_400(client, monkeypatch):
+    mock_verifier = MagicMock()
+    monkeypatch.setattr(app_module.state, "get_verifier", lambda fig: mock_verifier)
+    full_jpeg = create_test_image_bytes()
+    truncated = full_jpeg[: max(1, len(full_jpeg) // 2)]
+
+    response = client.post(
+        "/api/predict?figure=crane",
+        files={"file": ("truncated.jpg", truncated, "image/jpeg")},
+    )
+    assert response.status_code == 400
+    assert "invalid image format" in response.json()["error"].lower()
+    mock_verifier.verify_bytes.assert_not_called()
+    mock_verifier.verify_pil.assert_not_called()
+
+
+def test_predict_decompression_bomb_returns_400(client, monkeypatch):
+    mock_verifier = MagicMock()
+    monkeypatch.setattr(app_module.state, "get_verifier", lambda fig: mock_verifier)
+
+    def raise_bomb(*args, **kwargs):
+        raise Image.DecompressionBombError("bomb")
+
+    monkeypatch.setattr(Image, "open", raise_bomb)
+
+    response = client.post(
+        "/api/predict?figure=crane",
+        files={"file": ("bomb.png", b"fake_png_bytes", "image/png")},
+    )
+    assert response.status_code == 400
+    assert "invalid image format" in response.json()["error"].lower()
+    mock_verifier.verify_bytes.assert_not_called()
+    mock_verifier.verify_pil.assert_not_called()
+
+
+def test_predict_oversized_resolution_returns_400(client, monkeypatch):
+    mock_verifier = MagicMock()
+    monkeypatch.setattr(app_module.state, "get_verifier", lambda fig: mock_verifier)
+    monkeypatch.setattr(app_module, "MAX_IMAGE_PIXELS", 100)
+    dummy_img = create_test_image_bytes()
+
+    response = client.post(
+        "/api/predict?figure=crane",
+        files={"file": ("huge.jpg", dummy_img, "image/jpeg")},
+    )
+    assert response.status_code == 400
+    assert "exceeds maximum allowed" in response.json()["error"].lower()
+    mock_verifier.verify_bytes.assert_not_called()
+    mock_verifier.verify_pil.assert_not_called()
+
+
+def test_predict_lock_timeout_returns_503_with_retry_after(client, monkeypatch):
+    mock_verifier = MagicMock()
+    monkeypatch.setattr(app_module.state, "get_verifier", lambda fig: mock_verifier)
+    monkeypatch.setattr(app_module, "INFERENCE_LOCK_TIMEOUT_SECONDS", 0.02)
+    dummy_img = create_test_image_bytes()
+
+    lock = app_module.state.get_verifier_lock("crane")
+    assert lock.acquire(timeout=1.0)
+    try:
+        response = client.post(
+            "/api/predict?figure=crane",
+            files={"file": ("frame.jpg", dummy_img, "image/jpeg")},
+        )
+    finally:
+        lock.release()
+
+    assert response.status_code == 503
+    assert response.headers.get("Retry-After") == "1"
+    assert "busy" in response.json()["error"].lower()
+    mock_verifier.verify_bytes.assert_not_called()
+    mock_verifier.verify_pil.assert_not_called()
+
+
 
 

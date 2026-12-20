@@ -1,6 +1,7 @@
 import io
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -32,6 +33,7 @@ def _configure_logging() -> logging.Logger:
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
         pkg_logger.addHandler(handler)
+        pkg_logger.propagate = False
     return logging.getLogger("gamisenpai.api")
 
 
@@ -40,6 +42,21 @@ logger = _configure_logging()
 
 class InvalidImageError(ValueError):
     """Raised when uploaded image bytes cannot be decoded into a valid image."""
+
+
+class InferenceBusyError(RuntimeError):
+    """Raised when waiting for a figure verifier lock times out."""
+
+
+REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+MAX_IMAGE_PIXELS = 25_000_000
+INFERENCE_LOCK_TIMEOUT_SECONDS = float(os.environ.get("INFERENCE_LOCK_TIMEOUT_SECONDS", "5.0"))
+
+
+def _resolve_request_id(raw_id: Optional[str]) -> str:
+    if raw_id and REQUEST_ID_PATTERN.fullmatch(raw_id):
+        return raw_id
+    return uuid.uuid4().hex[:12]
 
 BASE_DIR = os.path.dirname(__file__)
 STATIC_DIR = os.path.join(BASE_DIR, "..", "frontend", "dist")
@@ -136,7 +153,7 @@ app.add_middleware(
 
 @app.middleware("http")
 async def request_context_middleware(request: Request, call_next):
-    request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
+    request_id = _resolve_request_id(request.headers.get("X-Request-ID"))
     request.state.request_id = request_id
     start = time.perf_counter()
     response = await call_next(request)
@@ -150,7 +167,12 @@ async def request_context_middleware(request: Request, call_next):
     return response
 
 
-def make_error_response(status_code: int, detail: str, extra: dict = None) -> JSONResponse:
+def make_error_response(
+    status_code: int,
+    detail: str,
+    extra: Optional[dict] = None,
+    headers: Optional[dict] = None,
+) -> JSONResponse:
     """Return a consistent error JSON response containing both RFC-standard 'detail' and 'error' keys."""
     content = {
         "detail": detail,
@@ -158,7 +180,7 @@ def make_error_response(status_code: int, detail: str, extra: dict = None) -> JS
     }
     if extra:
         content.update(extra)
-    return JSONResponse(status_code=status_code, content=content)
+    return JSONResponse(status_code=status_code, content=content, headers=headers)
 
 
 @app.exception_handler(HTTPException)
@@ -283,13 +305,26 @@ async def predict_frame(
         decode_start = time.perf_counter()
         try:
             with Image.open(io.BytesIO(image_bytes)) as img:
+                width, height = img.size
+                if width * height > MAX_IMAGE_PIXELS:
+                    raise InvalidImageError(
+                        f"Image resolution {width}x{height} exceeds maximum allowed {MAX_IMAGE_PIXELS} pixels."
+                    )
                 decoded_image = img.convert("RGB")
-        except (UnidentifiedImageError, ValueError, OSError, SyntaxError) as exc:
+        except InvalidImageError:
+            raise
+        except (UnidentifiedImageError, Image.DecompressionBombError, ValueError, OSError, SyntaxError) as exc:
             raise InvalidImageError(f"Invalid image format: {exc}") from exc
         decode_ms = (time.perf_counter() - decode_start) * 1000.0
 
+        wait_start = time.perf_counter()
+        acquired = verifier_lock.acquire(timeout=INFERENCE_LOCK_TIMEOUT_SECONDS)
+        lock_wait_ms = (time.perf_counter() - wait_start) * 1000.0
+        if not acquired:
+            raise InferenceBusyError("Inference server is busy; please retry shortly.")
+
         infer_start = time.perf_counter()
-        with verifier_lock:
+        try:
             if isinstance(verifier, StepVerifier):
                 result = verifier.verify_pil(decoded_image, expected_step=exp_step)
             elif exp_step is not None:
@@ -299,11 +334,13 @@ async def predict_frame(
                     result = verifier.verify_bytes(image_bytes)
             else:
                 result = verifier.verify_bytes(image_bytes)
+        finally:
+            verifier_lock.release()
         infer_ms = (time.perf_counter() - infer_start) * 1000.0
-        return result, decode_ms, infer_ms
+        return result, decode_ms, lock_wait_ms, infer_ms
 
     try:
-        result, decode_ms, infer_ms = await run_in_threadpool(
+        result, decode_ms, lock_wait_ms, infer_ms = await run_in_threadpool(
             _execute_verifier,
             target_verifier,
             contents,
@@ -312,19 +349,28 @@ async def predict_frame(
         )
         payload = result.to_dict()
         logger.info(
-            "predict_complete request_id=%s figure=%s expected_step=%s recognized=%s step=%s decode_ms=%.2f inference_ms=%.2f",
+            "predict_complete request_id=%s figure=%s expected_step=%s recognized=%s step=%s decode_ms=%.2f lock_wait_ms=%.2f inference_ms=%.2f",
             request_id,
             figure,
             expected_step,
             payload.get("recognized"),
             payload.get("step"),
             decode_ms,
+            lock_wait_ms,
             infer_ms,
         )
         return payload
     except InvalidImageError as e:
         logger.warning("predict_invalid_image request_id=%s figure=%s error=%s", request_id, figure, e)
         return make_error_response(status_code=400, detail=str(e))
+    except InferenceBusyError as e:
+        logger.warning(
+            "predict_busy request_id=%s figure=%s timeout_s=%.2f",
+            request_id,
+            figure,
+            INFERENCE_LOCK_TIMEOUT_SECONDS,
+        )
+        return make_error_response(status_code=503, detail=str(e), headers={"Retry-After": "1"})
     except Exception:
         logger.exception("predict_failed request_id=%s figure=%s", request_id, figure)
         return make_error_response(
