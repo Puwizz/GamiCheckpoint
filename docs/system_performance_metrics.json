@@ -1,0 +1,60 @@
+{
+  "environment": {
+    "os": "Windows 10",
+    "python": "3.11.0",
+    "torch": "2.12.0+cpu",
+    "cuda_available": false,
+    "device": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"
+  },
+  "config": {
+    "warmup_requests": 5,
+    "measured_requests": 30,
+    "samples_dir": "data\\origami_seg_v4_bg_balanced\\images\\test",
+    "avg_jpeg_bytes": 11053.3
+  },
+  "stages": {
+    "jpeg_decode_ms": {
+      "count": 30,
+      "mean_ms": 1.87,
+      "p50_ms": 2.04,
+      "p95_ms": 2.84,
+      "p99_ms": 2.95,
+      "min_ms": 0.55,
+      "max_ms": 2.97
+    },
+    "yolo_detect_and_refine_ms": {
+      "count": 30,
+      "mean_ms": 147.68,
+      "p50_ms": 144.64,
+      "p95_ms": 166.73,
+      "p99_ms": 196.61,
+      "min_ms": 130.8,
+      "max_ms": 207.85
+    },
+    "api_process_header_ms": {
+      "count": 30,
+      "mean_ms": 157.34,
+      "p50_ms": 156.5,
+      "p95_ms": 242.22,
+      "p99_ms": 244.44,
+      "min_ms": 8.22,
+      "max_ms": 245.34
+    },
+    "api_roundtrip_testclient_ms": {
+      "count": 30,
+      "mean_ms": 158.54,
+      "p50_ms": 157.74,
+      "p95_ms": 243.51,
+      "p99_ms": 245.57,
+      "min_ms": 9.57,
+      "max_ms": 246.4
+    }
+  },
+  "throughput_and_resources": {
+    "effective_fps": 6.31,
+    "error_rate_pct": 0.0,
+    "rss_before_mb": 223.79,
+    "rss_after_mb": 534.77,
+    "gpu_peak_allocated_mb": null
+  }
+}
