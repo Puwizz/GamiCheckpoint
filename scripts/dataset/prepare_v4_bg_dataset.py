@@ -30,13 +30,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.evaluation.audit_dataset_leakage import audit_dataset
-
-
-def to_portable_path(path: Path, root: Path = ROOT) -> str:
-    try:
-        return path.resolve().relative_to(root.resolve()).as_posix()
-    except ValueError:
-        return path.resolve().as_posix()
+from scripts.path_utils import to_portable_path
 
 V2_BG_DATASET = ROOT / "data" / "origami_seg_v2_bg_balanced"
 NEW_HN_FRAMES = ROOT / "data" / "unseen_hard_negatives" / "frames"

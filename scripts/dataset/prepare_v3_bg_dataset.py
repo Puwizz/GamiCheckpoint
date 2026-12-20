@@ -25,10 +25,15 @@ Total Dataset: 4,283 images, 4,283 labels (1:1 verified, zero data leakage).
 import hashlib
 import os
 import shutil
+import sys
 from pathlib import Path
 from typing import Dict, List, Set
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.path_utils import to_portable_path
 V3_BALANCED = ROOT / "data" / "origami_seg_v3_balanced_split"
 V2_BG_DATASET = ROOT / "data" / "origami_seg_v2_bg_balanced"
 TARGET_DATASET = ROOT / "data" / "origami_seg_v3_bg_balanced"
@@ -128,20 +133,22 @@ def main():
 
     # 4. Generate Dataset YAML
     print("\n[STEP 3/3] Generating Dataset Config YAML...")
-    yaml_content = f"""# Origami Instance Segmentation Dataset v3 (Pre-Augmented + Backgrounds)
-# Balanced 70/17/13 Zero-Leakage Session Split
-# Train: session_001, session_002, session_003, session_005 + 352 Backgrounds ({total_train} imgs)
-# Val:   session_004 clean daylight bedroom + 25 Backgrounds (356 imgs)
-# Test:  session_006 clean glossy floor tiles + 21 Backgrounds (279 imgs)
-
-path: {TARGET_DATASET.resolve().as_posix()}
-train: images/train
-val: images/val
-test: images/test
-
-nc: 6
-names: ['Chk1', 'Chk2', 'Chk3', 'Chk4', 'Chk5', 'Chk6']
-"""
+    yaml_content = "\n".join([
+        "# Origami Instance Segmentation Dataset v3 (Pre-Augmented + Backgrounds)",
+        "# Balanced 70/17/13 Zero-Leakage Session Split",
+        f"# Train: session_001, session_002, session_003, session_005 + 352 Backgrounds ({total_train} imgs)",
+        "# Val:   session_004 clean daylight bedroom + 25 Backgrounds (356 imgs)",
+        "# Test:  session_006 clean glossy floor tiles + 21 Backgrounds (279 imgs)",
+        "",
+        f"path: {to_portable_path(TARGET_DATASET, root=ROOT)}",
+        "train: images/train",
+        "val: images/val",
+        "test: images/test",
+        "",
+        "nc: 6",
+        "names: ['Chk1', 'Chk2', 'Chk3', 'Chk4', 'Chk5', 'Chk6']",
+        "",
+    ])
     TARGET_YAML.write_text(yaml_content, encoding="utf-8")
     print(f"  -> Saved config: {TARGET_YAML}")
 

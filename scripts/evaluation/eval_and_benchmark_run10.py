@@ -24,6 +24,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.evaluation.eval_and_benchmark import extract_per_class_seg, filter_unseen_bg_images
+from scripts.path_utils import (
+    load_dataset_root_from_yaml,
+    resolve_project_path,
+    resolved_ultralytics_yaml,
+)
 
 
 def parse_args():
@@ -65,15 +70,17 @@ def evaluate_split(model: YOLO, data_yaml: str, split: str, imgsz: int, device: 
     print(f"\n" + "=" * 60)
     print(f"Evaluating split: {split.upper()} on {model.model_name or 'model'}")
     print("=" * 60)
-    val_results = model.val(
-        data=data_yaml,
-        split=split,
-        imgsz=imgsz,
-        device=device,
-        plots=False,
-        workers=0,
-        save_json=False,
-    )
+    yaml_path = resolve_project_path(data_yaml, root=ROOT)
+    with resolved_ultralytics_yaml(yaml_path, root=ROOT) as effective_yaml:
+        val_results = model.val(
+            data=str(effective_yaml),
+            split=split,
+            imgsz=imgsz,
+            device=device,
+            plots=False,
+            workers=0,
+            save_json=False,
+        )
     
     # Extract box and seg metrics
     box_map50 = float(val_results.box.map50) * 100
@@ -117,12 +124,11 @@ def benchmark_background_suppression(
     print("Benchmarking False Positive Suppression on Unseen Background Samples...")
     print("=" * 60)
 
-    dataset_root = ROOT / "data" / "origami_seg_v2_bg_balanced"
-    if data_yaml_path is not None and data_yaml_path.exists():
-        import yaml
-        with open(data_yaml_path, "r", encoding="utf-8") as f:
-            data_cfg = yaml.safe_load(f) or {}
-        dataset_root = Path(data_cfg.get("path", dataset_root))
+    dataset_root = load_dataset_root_from_yaml(
+        data_yaml_path,
+        default_root=ROOT / "data" / "origami_seg_v2_bg_balanced",
+        root=ROOT,
+    )
 
     candidate_paths: List[Path] = []
 
@@ -185,14 +191,19 @@ def benchmark_background_suppression(
             if max_c >= 0.50:
                 fp_results["detections_at_050"] += 1
 
-    # Calculate clean suppression rates
-    total = len(bg_image_paths) if len(bg_image_paths) > 0 else 1
-    fp_results["clean_rate_at_025"] = round((1.0 - fp_results["detections_at_025"] / total) * 100, 2)
-    fp_results["clean_rate_at_050"] = round((1.0 - fp_results["detections_at_050"] / total) * 100, 2)
+    total = len(bg_image_paths)
+    if total > 0:
+        fp_results["clean_rate_at_025"] = round((1.0 - fp_results["detections_at_025"] / total) * 100, 2)
+        fp_results["clean_rate_at_050"] = round((1.0 - fp_results["detections_at_050"] / total) * 100, 2)
+    else:
+        fp_results["clean_rate_at_025"] = None
+        fp_results["clean_rate_at_050"] = None
 
+    cr_025_str = f"{fp_results['clean_rate_at_025']}%" if fp_results["clean_rate_at_025"] is not None else "N/A"
+    cr_050_str = f"{fp_results['clean_rate_at_050']}%" if fp_results["clean_rate_at_050"] is not None else "N/A"
     print(f"Max False Positive Conf Observed: {fp_results['max_conf_observed'] * 100:.2f}%")
-    print(f"Clean Negative Rate at Conf=0.25: {fp_results['clean_rate_at_025']}%")
-    print(f"Clean Negative Rate at Conf=0.50: {fp_results['clean_rate_at_050']}%")
+    print(f"Clean Negative Rate at Conf=0.25: {cr_025_str}")
+    print(f"Clean Negative Rate at Conf=0.50: {cr_050_str}")
     return fp_results
 
 
@@ -271,17 +282,18 @@ def main():
         model_path = canonical
 
     raw_extra = getattr(args, "extra_bg_dir", None)
-    extra_bg_dir = Path(raw_extra.strip()) if isinstance(raw_extra, str) and raw_extra.strip() else None
+    extra_bg_dir = resolve_project_path(raw_extra.strip(), root=ROOT) if isinstance(raw_extra, str) and raw_extra.strip() else None
+    data_yaml_path = resolve_project_path(args.data, root=ROOT)
 
     print(f"[INFO] Evaluating model: {model_path}")
     model = YOLO(str(model_path))
-    val_metrics = evaluate_split(model, args.data, "val", args.imgsz, args.device)
-    test_metrics = evaluate_split(model, args.data, "test", args.imgsz, args.device)
+    val_metrics = evaluate_split(model, str(data_yaml_path), "val", args.imgsz, args.device)
+    test_metrics = evaluate_split(model, str(data_yaml_path), "test", args.imgsz, args.device)
     fp_metrics = benchmark_background_suppression(
         model,
         args.imgsz,
         args.device,
-        data_yaml_path=Path(args.data),
+        data_yaml_path=data_yaml_path,
         extra_bg_dir=extra_bg_dir,
     )
 

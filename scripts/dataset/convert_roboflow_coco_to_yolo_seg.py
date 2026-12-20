@@ -8,11 +8,16 @@ convert_roboflow_coco_to_yolo_seg.py — Convert Roboflow COCO Segmentation to Y
 """
 
 import json
+import sys
 import zipfile
 from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.path_utils import to_portable_path
 ZIP_PATH = ROOT / "data" / "roboflow.zip"
 OUT_DIR = ROOT / "data" / "origami_seg_roboflow_v1"
 CONFIG_YAML_PATH = ROOT / "configs" / "origami_seg_roboflow_v1.yaml"
@@ -133,15 +138,17 @@ def convert():
         print("Class counts (Chk1-Chk6):", dict(class_counts))
 
         # Write data.yaml
-        data_yaml = f"""# Origami Instance Segmentation Dataset Config (Ultralytics YOLOv11-seg)
-path: {OUT_DIR.as_posix()}
-train: images/train
-val: images/val
-test: images/test
-
-nc: 6
-names: ['Chk1', 'Chk2', 'Chk3', 'Chk4', 'Chk5', 'Chk6']
-"""
+        data_yaml = "\n".join([
+            "# Origami Instance Segmentation Dataset Config (Ultralytics YOLOv11-seg)",
+            f"path: {to_portable_path(OUT_DIR, root=ROOT)}",
+            "train: images/train",
+            "val: images/val",
+            "test: images/test",
+            "",
+            "nc: 6",
+            "names: ['Chk1', 'Chk2', 'Chk3', 'Chk4', 'Chk5', 'Chk6']",
+            "",
+        ])
         with open(OUT_DIR / "data.yaml", "w", encoding="utf-8") as f:
             f.write(data_yaml)
         with open(CONFIG_YAML_PATH, "w", encoding="utf-8") as f:

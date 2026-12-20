@@ -24,6 +24,10 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.path_utils import resolve_project_path
 
 
 def parse_args():
@@ -220,22 +224,12 @@ def audit_dataset(dataset_dir: Path, benchmark_bg_dir: Optional[Path] = None) ->
     return True
 
 
-def resolve_project_path(raw: str) -> Path:
-    candidate = Path(raw)
-    if candidate.is_absolute() or candidate.exists():
-        return candidate
-    root_candidate = ROOT / candidate
-    if root_candidate.exists():
-        return root_candidate
-    return candidate
-
-
 def main():
     args = parse_args()
-    target = resolve_project_path(args.dir)
+    target = resolve_project_path(args.dir, root=ROOT)
     raw_bench = getattr(args, "benchmark_bg_dir", None)
     if isinstance(raw_bench, str) and raw_bench.strip():
-        passed = audit_dataset(target, benchmark_bg_dir=resolve_project_path(raw_bench.strip()))
+        passed = audit_dataset(target, benchmark_bg_dir=resolve_project_path(raw_bench.strip(), root=ROOT))
     else:
         passed = audit_dataset(target)
     sys.exit(0 if passed else 1)
