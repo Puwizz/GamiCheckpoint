@@ -1,6 +1,11 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { StepSessionEngine } from './session-engine';
-import { VerificationResult } from './types';
+import {
+  OrigamiFigureDetail,
+  STEPS,
+  VerificationResult,
+  buildStepMatchRulesFromFigure,
+} from './types';
 
 describe('StepSessionEngine (Deep Module Contract)', () => {
   let engine: StepSessionEngine;
@@ -339,6 +344,280 @@ describe('StepSessionEngine (Deep Module Contract)', () => {
       expect(action.status.description).toContain('top-gap 4.0%');
       expect(action.status.description).not.toContain('undefined');
     }
+  });
+
+  it('builds per-step match rules from figure detail config', () => {
+    const figure: OrigamiFigureDetail = {
+      id: 'test-figure',
+      title_th: 'ทดสอบ',
+      title_en: 'Test',
+      description_th: 'ทดสอบ',
+      description_en: 'Test',
+      status: 'available',
+      difficulty: 'ง่าย',
+      difficulty_level: 1,
+      estimated_minutes: 5,
+      thumbnail: '/thumb.png',
+      icon: 'origami',
+      total_steps: 3,
+      conf_threshold: 0.6,
+      min_top_gap: 14,
+      match_streak_required: 4,
+      steps: [
+        {
+          step_number: 1,
+          class_name: 'Chk1',
+          name_en: 'One',
+          name_th: 'หนึ่ง',
+          fold_tip: 'a',
+          checkpoint_tip: 'b',
+          reference_description: 'c',
+          video_url: '/1.mp4',
+          fallback_image_url: '/1.jpg',
+          min_confidence: 35,
+        },
+        {
+          step_number: 2,
+          class_name: 'Chk2',
+          name_en: 'Two',
+          name_th: 'สอง',
+          fold_tip: 'a',
+          checkpoint_tip: 'b',
+          reference_description: 'c',
+          video_url: '/2.mp4',
+          fallback_image_url: '/2.jpg',
+          min_confidence: 0.45,
+        },
+        {
+          step_number: 3,
+          class_name: 'Chk3',
+          name_en: 'Three',
+          name_th: 'สาม',
+          fold_tip: 'a',
+          checkpoint_tip: 'b',
+          reference_description: 'c',
+          video_url: '/3.mp4',
+          fallback_image_url: '/3.jpg',
+        },
+      ],
+    };
+
+    const rules = buildStepMatchRulesFromFigure(figure);
+    expect(rules).toEqual({
+      1: { minConfidence: 35, minTopGap: 14 },
+      2: { minConfidence: 45, minTopGap: 14 },
+      3: { minConfidence: 60, minTopGap: 14 },
+    });
+  });
+
+  it('supports configurable matchStreakRequired and resets config cleanly on reconfigure', () => {
+    const customEngine = new StepSessionEngine(1, 6, STEPS, { matchStreakRequired: 4 });
+    const match: VerificationResult = {
+      recognized: true,
+      step: 'Chk1',
+      step_number: 1,
+      confidence: 80,
+      top_gap: 20,
+    };
+
+    const a1 = customEngine.evaluatePrediction(match);
+    expect(a1.type).toBe('CONFIRMING');
+    if (a1.type === 'CONFIRMING') {
+      expect(a1.streak).toBe(1);
+      expect(a1.requiredStreak).toBe(4);
+      expect(a1.status.title).toContain('(1/4)');
+    }
+    expect(customEngine.evaluatePrediction(match).type).toBe('CONFIRMING');
+    expect(customEngine.evaluatePrediction(match).type).toBe('CONFIRMING');
+    expect(customEngine.evaluatePrediction(match).type).toBe('MATCH_SUCCESS');
+
+    customEngine.reconfigure(2, STEPS.slice(0, 2), { matchStreakRequired: 2 });
+    expect(customEngine.getRequiredStreak()).toBe(2);
+    expect(customEngine.evaluatePrediction(match).type).toBe('CONFIRMING');
+    expect(customEngine.evaluatePrediction(match).type).toBe('MATCH_SUCCESS');
+
+    customEngine.reconfigure(2, STEPS.slice(0, 2));
+    expect(customEngine.getRequiredStreak()).toBe(3);
+  });
+
+  it('enforces configured stepMatchRules and falls back to API recognition_thresholds', () => {
+    const configuredEngine = new StepSessionEngine(2, 6, STEPS, {
+      stepMatchRules: {
+        2: { minConfidence: 62, minTopGap: 15 },
+      },
+    });
+    const belowConfigured: VerificationResult = {
+      recognized: true,
+      step: 'Chk2',
+      step_number: 2,
+      confidence: 58,
+      top_gap: 20,
+      recognition_thresholds: { min_confidence: 50, min_top_gap: 8 },
+    };
+
+    configuredEngine.evaluatePrediction(belowConfigured);
+    configuredEngine.evaluatePrediction(belowConfigured);
+    const blocked = configuredEngine.evaluatePrediction(belowConfigured);
+    expect(blocked.type).toBe('CONFIRMING');
+
+    const fallbackEngine = new StepSessionEngine(2, 6, STEPS);
+    const belowApiThreshold: VerificationResult = {
+      recognized: true,
+      step: 'Chk2',
+      step_number: 2,
+      confidence: 65,
+      top_gap: 10,
+      recognition_thresholds: { min_confidence: 60, min_top_gap: 14 },
+    };
+
+    fallbackEngine.evaluatePrediction(belowApiThreshold);
+    fallbackEngine.evaluatePrediction(belowApiThreshold);
+    const apiBlocked = fallbackEngine.evaluatePrediction(belowApiThreshold);
+    expect(apiBlocked.type).toBe('CONFIRMING');
+
+    const aboveApiThreshold: VerificationResult = {
+      ...belowApiThreshold,
+      top_gap: 16,
+    };
+    const apiPassed = fallbackEngine.evaluatePrediction(aboveApiThreshold);
+    expect(apiPassed.type).toBe('MATCH_SUCCESS');
+  });
+
+  it('handles noisy flickering sequences and rejects wrong-step interruptions', () => {
+    const match: VerificationResult = {
+      recognized: true,
+      step: 'Chk1',
+      step_number: 1,
+      confidence: 85,
+      top_gap: 25,
+    };
+    const noise: VerificationResult = {
+      recognized: false,
+      recognition_reason: 'low_confidence',
+    };
+    const wrongStep: VerificationResult = {
+      recognized: true,
+      step: 'Chk3',
+      step_number: 3,
+      confidence: 90,
+      top_gap: 30,
+    };
+
+    expect(engine.evaluatePrediction(match).type).toBe('CONFIRMING');
+    expect(engine.getState().stepStreak).toBe(1);
+    expect(engine.evaluatePrediction(noise).type).toBe('UNRECOGNIZED');
+    expect(engine.getState().stepStreak).toBe(0);
+
+    expect(engine.evaluatePrediction(match).type).toBe('CONFIRMING');
+    expect(engine.evaluatePrediction(match).type).toBe('CONFIRMING');
+    expect(engine.getState().stepStreak).toBe(2);
+
+    const mismatch = engine.evaluatePrediction(wrongStep);
+    expect(mismatch.type).toBe('LOCKED_MISMATCH');
+    expect(engine.getState().stepStreak).toBe(1);
+
+    expect(engine.evaluatePrediction(match).type).toBe('CONFIRMING');
+    expect(engine.evaluatePrediction(match).type).toBe('MATCH_SUCCESS');
+  });
+
+  it('decays stale streak and clears delay timer on handleTransientError', () => {
+    let clock = 1000;
+    const timedEngine = new StepSessionEngine(1, 6, STEPS, { now: () => clock });
+    const match: VerificationResult = {
+      recognized: true,
+      step: 'Chk1',
+      step_number: 1,
+      confidence: 85,
+      top_gap: 20,
+    };
+
+    timedEngine.evaluatePrediction(match);
+    expect(timedEngine.getState().stepStreak).toBe(1);
+
+    clock = 1500;
+    expect(timedEngine.handleTransientError()).toBe(0);
+    expect(timedEngine.getState().stepStreak).toBe(0);
+
+    clock = 5000;
+    timedEngine.evaluatePrediction(match);
+    clock = 5300;
+    timedEngine.evaluatePrediction(match);
+    clock = 5600;
+    const result = timedEngine.evaluatePrediction(match);
+    expect(result.type).toBe('MATCH_SUCCESS');
+    if (result.type === 'MATCH_SUCCESS') {
+      expect(result.verificationDelayMs).toBe(600);
+    }
+  });
+
+  it('prevents duplicate unlocks and clamps repeated advanceToNextStep calls', () => {
+    const match: VerificationResult = {
+      recognized: true,
+      step: 'Chk1',
+      step_number: 1,
+      confidence: 85,
+      top_gap: 20,
+    };
+
+    engine.evaluatePrediction(match);
+    engine.evaluatePrediction(match);
+    const firstUnlock = engine.evaluatePrediction(match);
+    expect(firstUnlock.type).toBe('MATCH_SUCCESS');
+
+    const duplicateAttempt = engine.evaluatePrediction(match);
+    expect(duplicateAttempt.type).toBe('CONFIRMING');
+    expect(engine.getState().completedSteps.has(1)).toBe(true);
+
+    const step6Engine = new StepSessionEngine(6, 6, STEPS);
+    step6Engine.advanceToNextStep();
+    expect(step6Engine.getState().currentStep).toBe(7);
+    step6Engine.advanceToNextStep();
+    expect(step6Engine.getState().currentStep).toBe(7);
+  });
+
+  it('measures deterministic verification delay across MATCH_SUCCESS and ALL_COMPLETE', () => {
+    let clock = 2000;
+    const timedEngine = new StepSessionEngine(5, 6, STEPS, {
+      matchStreakRequired: 2,
+      now: () => clock,
+    });
+    const step5Match: VerificationResult = {
+      recognized: true,
+      step: 'Chk5',
+      step_number: 5,
+      confidence: 85,
+      top_gap: 20,
+    };
+    const step6Match: VerificationResult = {
+      recognized: true,
+      step: 'Chk6',
+      step_number: 6,
+      confidence: 88,
+      top_gap: 25,
+    };
+
+    timedEngine.evaluatePrediction(step5Match);
+    clock = 2450;
+    const res5 = timedEngine.evaluatePrediction(step5Match);
+    expect(res5.type).toBe('MATCH_SUCCESS');
+    if (res5.type === 'MATCH_SUCCESS') {
+      expect(res5.verificationDelayMs).toBe(450);
+    }
+
+    timedEngine.advanceToNextStep();
+    clock = 4000;
+    timedEngine.evaluatePrediction(step6Match);
+    clock = 4800;
+    const res6 = timedEngine.evaluatePrediction(step6Match);
+    expect(res6.type).toBe('ALL_COMPLETE');
+    if (res6.type === 'ALL_COMPLETE') {
+      expect(res6.verificationDelayMs).toBe(800);
+    }
+    expect(timedEngine.getState().lastVerificationDelayMs).toBe(800);
+    expect(timedEngine.getState().verificationDelaysMs).toEqual({
+      5: 450,
+      6: 800,
+    });
   });
 });
 

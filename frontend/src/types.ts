@@ -114,12 +114,12 @@ export interface StepMatchRule {
 }
 
 export const STEP_MATCH_RULES: Record<number, StepMatchRule> = {
-  1: { minConfidence: 35, minTopGap: 5 },
-  2: { minConfidence: 35, minTopGap: 5 },
-  3: { minConfidence: 35, minTopGap: 5 },
-  4: { minConfidence: 45, minTopGap: 5 },
-  5: { minConfidence: 48, minTopGap: 5 },
-  6: { minConfidence: 45, minTopGap: 5 },
+  1: { minConfidence: 35, minTopGap: 12 },
+  2: { minConfidence: 55, minTopGap: 12 },
+  3: { minConfidence: 55, minTopGap: 12 },
+  4: { minConfidence: 55, minTopGap: 12 },
+  5: { minConfidence: 55, minTopGap: 12 },
+  6: { minConfidence: 55, minTopGap: 12 },
 };
 
 export function getStepNumber(stepKey?: string | null): number {
@@ -233,6 +233,37 @@ export interface FigureStepDetail {
 }
 
 export interface OrigamiFigureDetail extends OrigamiFigureSummary {
+  conf_threshold?: number;
+  min_top_gap?: number;
+  match_streak_required?: number;
   steps: FigureStepDetail[];
+}
+
+export function buildStepMatchRulesFromFigure(
+  fig: OrigamiFigureDetail,
+): Record<number, StepMatchRule> {
+  const figMinConf =
+    typeof fig.conf_threshold === 'number' && Number.isFinite(fig.conf_threshold)
+      ? fig.conf_threshold <= 1
+        ? fig.conf_threshold * 100
+        : fig.conf_threshold
+      : 55;
+  const minTopGap =
+    typeof fig.min_top_gap === 'number' && Number.isFinite(fig.min_top_gap)
+      ? fig.min_top_gap
+      : 12;
+
+  const rules: Record<number, StepMatchRule> = {};
+  for (const step of fig.steps) {
+    const rawStepConf = step.min_confidence;
+    const minConfidence =
+      typeof rawStepConf === 'number' && Number.isFinite(rawStepConf)
+        ? rawStepConf <= 1
+          ? rawStepConf * 100
+          : rawStepConf
+        : figMinConf;
+    rules[step.step_number] = { minConfidence, minTopGap };
+  }
+  return rules;
 }
 

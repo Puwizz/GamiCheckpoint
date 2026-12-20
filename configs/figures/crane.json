@@ -14,6 +14,7 @@
   "model_path": "checkpoints/yolo_runs/origami_yolo_run12_yolo11s-seg_v4_bg/weights/best.pt",
   "conf_threshold": 0.55,
   "min_top_gap": 12.0,
+  "match_streak_required": 3,
   "imgsz": 640,
   "total_steps": 6,
   "steps": [
