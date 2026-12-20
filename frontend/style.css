@@ -1400,6 +1400,18 @@ main {
     border-color: var(--color-accent);
 }
 
+.status-box.error {
+    background: #fffbeb;
+    border-color: #d97706;
+    cursor: pointer;
+}
+
+.status-box.error .status-icon {
+    background: #d97706;
+    color: #ffffff;
+    border-color: #d97706;
+}
+
 .details {
     display: grid;
     grid-template-columns: repeat(3, 1fr);

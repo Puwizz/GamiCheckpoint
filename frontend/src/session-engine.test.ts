@@ -792,6 +792,54 @@ describe('StepSessionEngine (Deep Module Contract)', () => {
     expect(engine.evaluatePrediction(match).type).toBe('CONFIRMING');
     expect(engine.evaluatePrediction(match).type).toBe('MATCH_SUCCESS');
   });
+
+  it('tracks explicit VerificationState transitions across idle, detecting, waiting, rejected, verified, and error', () => {
+    expect(engine.getState().verificationState).toBe('IDLE');
+
+    engine.markDetecting();
+    expect(engine.getState().verificationState).toBe('DETECTING');
+
+    engine.evaluatePrediction({ frame_ready: false, reason: 'camera_placeholder_or_too_dark' });
+    expect(engine.getState().verificationState).toBe('WAITING');
+
+    const hardWrong: VerificationResult = {
+      recognized: true,
+      step: 'Chk4',
+      step_number: 4,
+      confidence: 88,
+      top_gap: 25,
+    };
+    engine.evaluatePrediction(hardWrong);
+    expect(engine.getState().verificationState).toBe('REJECTED');
+
+    const match: VerificationResult = {
+      recognized: true,
+      step: 'Chk1',
+      step_number: 1,
+      confidence: 85,
+      top_gap: 20,
+    };
+    engine.evaluatePrediction(match);
+    expect(engine.getState().verificationState).toBe('DETECTING');
+    expect(engine.getState().stepStreak).toBe(1);
+
+    const errAction = engine.recordError('timeout', 'เซิร์ฟเวอร์ตอบสนองช้าเกินกำหนด');
+    expect(errAction.type).toBe('ERROR');
+    expect(errAction.status.kind).toBe('error');
+    expect(engine.getState().verificationState).toBe('ERROR');
+    expect(engine.getState().stepStreak).toBe(0);
+
+    engine.markDetecting();
+    expect(engine.getState().verificationState).toBe('DETECTING');
+
+    engine.evaluatePrediction(match);
+    engine.evaluatePrediction(match);
+    expect(engine.evaluatePrediction(match).type).toBe('MATCH_SUCCESS');
+    expect(engine.getState().verificationState).toBe('VERIFIED');
+
+    engine.markIdle();
+    expect(engine.getState().verificationState).toBe('IDLE');
+  });
 });
 
 

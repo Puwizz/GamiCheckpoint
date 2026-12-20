@@ -239,6 +239,21 @@ export interface OrigamiFigureDetail extends OrigamiFigureSummary {
   steps: FigureStepDetail[];
 }
 
+export type VerificationState =
+  | 'IDLE'
+  | 'DETECTING'
+  | 'WAITING'
+  | 'VERIFIED'
+  | 'REJECTED'
+  | 'ERROR';
+
+export type VerificationErrorSource =
+  | 'camera'
+  | 'network'
+  | 'timeout'
+  | 'api'
+  | 'inference';
+
 function normalizePercentThreshold(raw: unknown, fallback: number): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
     return fallback;
