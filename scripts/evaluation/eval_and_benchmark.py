@@ -25,6 +25,14 @@ import numpy as np
 from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.path_utils import (
+    load_dataset_root_from_yaml,
+    resolve_project_path,
+    resolved_ultralytics_yaml,
+)
 
 
 def parse_args():
@@ -143,15 +151,17 @@ def evaluate_split(model: YOLO, data_yaml: str, split: str, imgsz: int, device: 
     print(f"\n" + "=" * 60)
     print(f"Evaluating split: {split.upper()} on {model.model_name or 'model'}")
     print("=" * 60)
-    val_results = model.val(
-        data=data_yaml,
-        split=split,
-        imgsz=imgsz,
-        device=device,
-        plots=False,
-        workers=0,
-        save_json=False,
-    )
+    yaml_path = resolve_project_path(data_yaml, root=ROOT)
+    with resolved_ultralytics_yaml(yaml_path, root=ROOT) as effective_yaml:
+        val_results = model.val(
+            data=str(effective_yaml),
+            split=split,
+            imgsz=imgsz,
+            device=device,
+            plots=False,
+            workers=0,
+            save_json=False,
+        )
 
     box_map50 = float(val_results.box.map50) * 100
     box_map50_95 = float(val_results.box.map) * 100
@@ -193,13 +203,11 @@ def benchmark_background_suppression(
     # Search for 0-byte background images in test split (+ optional unseen external dir)
     candidate_paths: List[Path] = []
 
-    import yaml
-    with open(data_yaml_path, "r", encoding="utf-8") as f:
-        data_cfg = yaml.safe_load(f) or {}
-    raw_dataset_path = data_cfg.get("path", ROOT / "data" / "origami_seg_v2_bg_balanced")
-    dataset_root = Path(raw_dataset_path)
-    if not dataset_root.is_absolute():
-        dataset_root = (ROOT / dataset_root).resolve()
+    dataset_root = load_dataset_root_from_yaml(
+        data_yaml_path,
+        default_root=ROOT / "data" / "origami_seg_v2_bg_balanced",
+        root=ROOT,
+    )
 
     test_labels_dir = dataset_root / "labels" / "test"
     test_imgs_dir = dataset_root / "images" / "test"
@@ -325,7 +333,7 @@ def generate_benchmark_report(run_name: str, val_metrics: dict, test_metrics: di
 def main():
     args = parse_args()
     run_name = args.name
-    model_path = Path(args.model) if args.model else None
+    model_path = resolve_project_path(args.model, root=ROOT) if args.model else None
 
     if not model_path or not model_path.exists():
         candidates = [
@@ -351,15 +359,16 @@ def main():
     model_path = canonical
 
     raw_extra = getattr(args, "extra_bg_dir", None)
-    extra_bg_dir = Path(raw_extra.strip()) if isinstance(raw_extra, str) and raw_extra.strip() else None
+    extra_bg_dir = resolve_project_path(raw_extra.strip(), root=ROOT) if isinstance(raw_extra, str) and raw_extra.strip() else None
+    data_yaml_path = resolve_project_path(args.data, root=ROOT)
 
     print(f"[INFO] Evaluating model: {model_path}")
     model = YOLO(str(model_path))
-    val_metrics = evaluate_split(model, args.data, "val", args.imgsz, args.device)
-    test_metrics = evaluate_split(model, args.data, "test", args.imgsz, args.device)
+    val_metrics = evaluate_split(model, str(data_yaml_path), "val", args.imgsz, args.device)
+    test_metrics = evaluate_split(model, str(data_yaml_path), "test", args.imgsz, args.device)
     fp_metrics = benchmark_background_suppression(
         model,
-        Path(args.data),
+        data_yaml_path,
         args.imgsz,
         args.device,
         extra_bg_dir=extra_bg_dir,

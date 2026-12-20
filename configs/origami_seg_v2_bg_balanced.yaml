@@ -7,7 +7,7 @@
 # Test:    279 images (  258 base +  21 BG,  7.5% BG)
 # Total: 2,361 images (100% Zero Session Leakage)
 
-path: C:/Users/admin/OneDrive/Desktop/ACS_KMUTT/GamiSenpai/data/origami_seg_v2_bg_balanced
+path: data/origami_seg_v2_bg_balanced
 train: images/train
 val: images/val
 test: images/test

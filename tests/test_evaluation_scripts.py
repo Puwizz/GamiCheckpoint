@@ -2,6 +2,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 import pytest
 
+import scripts.dataset.prepare_v4_bg_dataset as prep_v4_module
 import scripts.evaluation.audit_dataset_leakage as audit_module
 import scripts.evaluation.eval_and_benchmark as eval_bench_module
 import scripts.evaluation.eval_and_benchmark_run10 as eval_run10_module
@@ -331,4 +332,212 @@ def test_benchmark_background_suppression_captures_sub_010_max_conf(tmp_path):
     assert fp["detections_at_050"] == 0
     assert fp["clean_rate_at_025"] == 100.0
     assert fp["clean_rate_at_050"] == 100.0
+
+
+def test_all_config_yamls_use_portable_relative_paths():
+    from pathlib import PurePosixPath, PureWindowsPath
+    import yaml
+
+    configs_dir = Path(__file__).resolve().parents[1] / "configs"
+    yaml_files = sorted(configs_dir.glob("*.yaml"))
+    assert len(yaml_files) >= 1
+
+    forbidden = ("C:/", "C:\\", "OneDrive", "/Users/")
+    for yaml_file in yaml_files:
+        text = yaml_file.read_text(encoding="utf-8")
+        for token in forbidden:
+            assert token not in text, f"Non-portable path token {token!r} found in {yaml_file.name}"
+        parsed = yaml.safe_load(text)
+        assert isinstance(parsed, dict)
+        raw_path = parsed.get("path")
+        assert isinstance(raw_path, str) and raw_path.strip()
+        assert not PureWindowsPath(raw_path).is_absolute(), f"Windows absolute path in {yaml_file.name}: {raw_path}"
+        assert not PurePosixPath(raw_path).is_absolute(), f"POSIX absolute path in {yaml_file.name}: {raw_path}"
+
+    v4_cfg = yaml.safe_load((configs_dir / "origami_seg_v4_bg_balanced.yaml").read_text(encoding="utf-8"))
+    assert v4_cfg["path"] == "data/origami_seg_v4_bg_balanced"
+
+
+def test_prepare_v4_bg_dataset_to_portable_path(tmp_path):
+    root = tmp_path / "repo"
+    inside = root / "data" / "origami_seg_v4_bg_balanced"
+    outside = tmp_path / "external_dataset"
+    inside.mkdir(parents=True)
+    outside.mkdir(parents=True)
+
+    assert prep_v4_module.to_portable_path(inside, root=root) == "data/origami_seg_v4_bg_balanced"
+    assert prep_v4_module.to_portable_path(outside, root=root) == outside.resolve().as_posix()
+
+
+def test_audit_dataset_leakage_main_resolves_relative_paths_from_non_root_cwd(monkeypatch, tmp_path):
+    ds_dir = tmp_path / "data" / "ds"
+    bench_dir = tmp_path / "data" / "bench"
+    ds_dir.mkdir(parents=True)
+    bench_dir.mkdir(parents=True)
+    other_cwd = tmp_path / "nested" / "dir"
+    other_cwd.mkdir(parents=True)
+
+    captured = {}
+
+    def fake_audit(target, benchmark_bg_dir=None):
+        captured["target"] = target
+        captured["benchmark_bg_dir"] = benchmark_bg_dir
+        return True
+
+    mock_args = MagicMock(dir="data/ds", benchmark_bg_dir="data/bench")
+    monkeypatch.setattr(audit_module, "ROOT", tmp_path)
+    monkeypatch.setattr(audit_module, "parse_args", lambda: mock_args)
+    monkeypatch.setattr(audit_module, "audit_dataset", fake_audit)
+    monkeypatch.chdir(other_cwd)
+
+    with pytest.raises(SystemExit) as exc_info:
+        audit_module.main()
+
+    assert exc_info.value.code == 0
+    assert captured["target"] == ds_dir
+    assert captured["benchmark_bg_dir"] == bench_dir
+
+
+def test_eval_and_benchmark_resolved_ultralytics_yaml_from_non_root_cwd(monkeypatch, tmp_path):
+    import yaml
+
+    ds_dir = tmp_path / "data" / "ds"
+    ds_dir.mkdir(parents=True)
+    cfg_dir = tmp_path / "configs"
+    cfg_dir.mkdir(parents=True)
+    data_yaml = cfg_dir / "rel.yaml"
+    data_yaml.write_text("path: data/ds\ntrain: images/train\nval: images/val\ntest: images/test\n", encoding="utf-8")
+
+    other_cwd = tmp_path / "scripts" / "evaluation"
+    other_cwd.mkdir(parents=True)
+    monkeypatch.setattr(eval_bench_module, "ROOT", tmp_path)
+    monkeypatch.chdir(other_cwd)
+
+    seen_yaml = {}
+
+    class FakeMetric:
+        map50 = 0.9
+        map = 0.8
+        mp = 0.95
+        mr = 0.85
+
+    class FakeResults:
+        box = FakeMetric()
+        seg = FakeMetric()
+        names = {0: "Chk1"}
+
+    class FakeModel:
+        model_name = "fake"
+
+        def val(self, data, split, imgsz, device, plots, workers, save_json):
+            p = Path(data)
+            seen_yaml["path_obj"] = p
+            seen_yaml["parsed"] = yaml.safe_load(p.read_text(encoding="utf-8"))
+            return FakeResults()
+
+    metrics = eval_bench_module.evaluate_split(FakeModel(), "configs/rel.yaml", "val", 640, "cpu")
+    assert metrics["seg_mAP50"] == 90.0
+    assert seen_yaml["parsed"]["path"] == ds_dir.resolve().as_posix()
+    assert seen_yaml["path_obj"] != data_yaml
+    assert not seen_yaml["path_obj"].exists()
+
+
+def test_resolved_ultralytics_yaml_edge_cases_and_cleanup(tmp_path):
+    from scripts.path_utils import load_dataset_root_from_yaml, resolved_ultralytics_yaml
+
+    sub_ds = tmp_path / "external" / "curated"
+    sub_ds.mkdir(parents=True)
+    dot_yaml = sub_ds / "data.yaml"
+    dot_yaml.write_text("path: .\ntrain: images/train\nval: images/val\n", encoding="utf-8")
+
+    created = {}
+    with pytest.raises(RuntimeError, match="boom"):
+        with resolved_ultralytics_yaml(dot_yaml, root=tmp_path / "other_root") as eff:
+            created["path"] = eff
+            assert eff != dot_yaml
+            assert "path: " in eff.read_text(encoding="utf-8")
+            assert sub_ds.resolve().as_posix() in eff.read_text(encoding="utf-8")
+            raise RuntimeError("boom")
+    assert not created["path"].exists()
+
+    abs_yaml = tmp_path / "abs.yaml"
+    abs_yaml.write_text(f"path: {sub_ds.resolve().as_posix()}\n", encoding="utf-8")
+    with resolved_ultralytics_yaml(abs_yaml, root=tmp_path) as eff_abs:
+        assert eff_abs == abs_yaml
+
+    bad_yaml = tmp_path / "bad.yaml"
+    bad_yaml.write_text("just a string\n", encoding="utf-8")
+    with resolved_ultralytics_yaml(bad_yaml, root=tmp_path) as eff_bad:
+        assert eff_bad == bad_yaml
+
+    null_path_yaml = tmp_path / "null_path.yaml"
+    null_path_yaml.write_text("path: null\n", encoding="utf-8")
+    fallback = tmp_path / "fallback"
+    assert load_dataset_root_from_yaml(null_path_yaml, default_root=fallback, root=tmp_path) == fallback
+    assert load_dataset_root_from_yaml(tmp_path / "missing.yaml", default_root=fallback, root=tmp_path) == fallback
+
+
+def test_eval_and_benchmark_main_resolves_relative_model_from_non_root_cwd(monkeypatch, tmp_path):
+    model_file = tmp_path / "checkpoints" / "yolo_runs" / "run12" / "weights" / "best.pt"
+    model_file.parent.mkdir(parents=True, exist_ok=True)
+    model_file.write_bytes(b"weights")
+    (tmp_path / "docs").mkdir(parents=True, exist_ok=True)
+    other_cwd = tmp_path / "nested"
+    other_cwd.mkdir()
+
+    monkeypatch.setattr(eval_bench_module, "ROOT", tmp_path)
+    monkeypatch.chdir(other_cwd)
+
+    mock_args = MagicMock(
+        name="run12",
+        model="checkpoints/yolo_runs/run12/weights/best.pt",
+        data="configs/missing.yaml",
+        imgsz=640,
+        device="cpu",
+        extra_bg_dir="",
+    )
+    mock_args.name = "run12"
+    monkeypatch.setattr(eval_bench_module, "parse_args", lambda: mock_args)
+
+    loaded_models = []
+    monkeypatch.setattr(eval_bench_module, "YOLO", lambda p: loaded_models.append(Path(p)) or MagicMock())
+    monkeypatch.setattr(eval_bench_module, "evaluate_split", lambda *a, **kw: {"seg_mAP50": 95.0, "seg_mAP50_95": 90.0, "seg_precision": 97.0, "seg_recall": 93.0})
+    monkeypatch.setattr(
+        eval_bench_module,
+        "benchmark_background_suppression",
+        lambda *a, **kw: {
+            "total_bg_images": 0,
+            "excluded_train_overlap": 0,
+            "predict_conf_floor": 0.01,
+            "detections_at_010": 0,
+            "detections_at_025": 0,
+            "detections_at_050": 0,
+            "max_conf_observed": 0.0,
+            "worst_false_positive": None,
+            "clean_rate_at_025": None,
+            "clean_rate_at_050": None,
+        },
+    )
+
+    eval_bench_module.main()
+    assert loaded_models == [model_file]
+
+
+def test_eval_run10_empty_bg_returns_none_clean_rates(tmp_path):
+    empty_yaml = tmp_path / "data.yaml"
+    empty_yaml.write_text(f"path: {tmp_path.as_posix()}\ntrain: images/train\nval: images/val\ntest: images/test\n", encoding="utf-8")
+
+    class UnusedModel:
+        def predict(self, *args, **kwargs):
+            raise AssertionError("predict should not be called on 0 BG images")
+
+    fp = eval_run10_module.benchmark_background_suppression(
+        UnusedModel(),
+        imgsz=640,
+        device="cpu",
+        data_yaml_path=empty_yaml,
+    )
+    assert fp["total_bg_images"] == 0
+    assert fp["clean_rate_at_025"] is None
+    assert fp["clean_rate_at_050"] is None
 

@@ -12,11 +12,16 @@ Features:
 
 import argparse
 import os
+import sys
 from pathlib import Path
 from typing import Any, Union
 from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.path_utils import resolve_project_path, resolved_ultralytics_yaml
 
 # Default data augmentation parameters for multi-color origami paper
 AUGMENTATION_CONFIG: dict[str, Any] = {
@@ -254,25 +259,27 @@ def main() -> None:
 
     check_device_target(args.device)
 
+    data_yaml_path = resolve_project_path(args.data, root=ROOT)
     model = YOLO(args.model)
-    results = model.train(
-        data=args.data,
-        epochs=args.epochs,
-        batch=args.batch,
-        imgsz=args.imgsz,
-        patience=args.patience,
-        workers=args.workers,
-        project=args.project,
-        name=args.name,
-        device=args.device if args.device else 0,
-        cache=args.cache,
-        seed=args.seed,
-        amp=args.amp,
-        plots=True,
-        save=True,
-        val=True,
-        **AUGMENTATION_CONFIG,
-    )
+    with resolved_ultralytics_yaml(data_yaml_path, root=ROOT) as effective_yaml:
+        results = model.train(
+            data=str(effective_yaml),
+            epochs=args.epochs,
+            batch=args.batch,
+            imgsz=args.imgsz,
+            patience=args.patience,
+            workers=args.workers,
+            project=args.project,
+            name=args.name,
+            device=args.device if args.device else 0,
+            cache=args.cache,
+            seed=args.seed,
+            amp=args.amp,
+            plots=True,
+            save=True,
+            val=True,
+            **AUGMENTATION_CONFIG,
+        )
 
     # Use save_dir from results directly (Ultralytics auto-increments folder name if it already exists)
     if results is not None:

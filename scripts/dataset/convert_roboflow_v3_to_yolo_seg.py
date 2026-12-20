@@ -14,11 +14,16 @@ This prevents data leakage and avoids inflated mAP from evaluating on augmented 
 
 import json
 import shutil
+import sys
 import zipfile
 from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.path_utils import to_portable_path
 ZIP_PATH = ROOT / "data" / "GamiSenpai.v3i.coco-segmentation.zip"
 OUT_DIR = ROOT / "data" / "origami_seg_roboflow_v3"
 CONFIG_YAML_PATH = ROOT / "configs" / "origami_seg_roboflow_v3.yaml"
@@ -168,16 +173,18 @@ def main():
     print(f"  Class counts (Chk1-Chk6): {dict(class_counts)}")
 
     # Write configs
-    data_yaml = f"""# Origami Instance Segmentation Dataset Config (Roboflow v3 Augmented Train Only)
-# Train: 3x augmented | Val/Test: original non-augmented from v1
-path: {OUT_DIR.as_posix()}
-train: images/train
-val: images/val
-test: images/test
-
-nc: 6
-names: ['Chk1', 'Chk2', 'Chk3', 'Chk4', 'Chk5', 'Chk6']
-"""
+    data_yaml = "\n".join([
+        "# Origami Instance Segmentation Dataset Config (Roboflow v3 Augmented Train Only)",
+        "# Train: 3x augmented | Val/Test: original non-augmented from v1",
+        f"path: {to_portable_path(OUT_DIR, root=ROOT)}",
+        "train: images/train",
+        "val: images/val",
+        "test: images/test",
+        "",
+        "nc: 6",
+        "names: ['Chk1', 'Chk2', 'Chk3', 'Chk4', 'Chk5', 'Chk6']",
+        "",
+    ])
     with open(OUT_DIR / "data.yaml", "w", encoding="utf-8") as f:
         f.write(data_yaml)
     with open(CONFIG_YAML_PATH, "w", encoding="utf-8") as f:
@@ -302,15 +309,17 @@ def main():
         print("Split counts:", dict(split_counts))
         print("Class counts (Chk1-Chk6):", dict(class_counts))
 
-        data_yaml = f"""# Origami Instance Segmentation Dataset Config (Roboflow v3 Augmented)
-path: {OUT_DIR.as_posix()}
-train: images/train
-val: images/val
-test: images/test
-
-nc: 6
-names: ['Chk1', 'Chk2', 'Chk3', 'Chk4', 'Chk5', 'Chk6']
-"""
+        data_yaml = "\n".join([
+            "# Origami Instance Segmentation Dataset Config (Roboflow v3 Augmented)",
+            f"path: {to_portable_path(OUT_DIR, root=ROOT)}",
+            "train: images/train",
+            "val: images/val",
+            "test: images/test",
+            "",
+            "nc: 6",
+            "names: ['Chk1', 'Chk2', 'Chk3', 'Chk4', 'Chk5', 'Chk6']",
+            "",
+        ])
         with open(OUT_DIR / "data.yaml", "w", encoding="utf-8") as f:
             f.write(data_yaml)
         with open(CONFIG_YAML_PATH, "w", encoding="utf-8") as f:

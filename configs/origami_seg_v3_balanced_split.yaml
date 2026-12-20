@@ -3,7 +3,7 @@
 # Val:   session_004 (811 images - 17.2%)
 # Test:  session_006 (600 images - 12.7%)
 
-path: C:/Users/admin/OneDrive/Desktop/ACS_KMUTT/GamiSenpai/data/origami_seg_v3_balanced_split
+path: data/origami_seg_v3_balanced_split
 train: images/train
 val: images/val
 test: images/test

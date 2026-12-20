@@ -27,10 +27,15 @@ import argparse
 import hashlib
 import os
 import shutil
+import sys
 from pathlib import Path
 from typing import Dict, List, Set
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.path_utils import to_portable_path
 BASE_DATASET = ROOT / "data" / "origami_seg_v1_balanced_split"
 BG_CANDIDATES = ROOT / "data" / "background_candidates"
 TARGET_DATASET = ROOT / "data" / "origami_seg_v2_bg_balanced"
@@ -165,23 +170,25 @@ def main():
     val_total = base_counts["val"] + bg_counts["val"]
     test_total = base_counts["test"] + bg_counts["test"]
     grand_total = train_total + val_total + test_total
-    yaml_content = f"""# Origami Instance Segmentation Dataset v2 (Balanced Session Split + Backgrounds)
-# Base: v1 balanced split (1,963 images)
-# Backgrounds: {sum(bg_counts.values())} authentic images
-#
-# Train: {train_total} images ({base_counts['train']} base + {bg_counts['train']} BG, {bg_counts['train']/train_total*100:.1f}% BG)
-# Val:   {val_total} images ({base_counts['val']} base + {bg_counts['val']} BG, {bg_counts['val']/val_total*100:.1f}% BG)
-# Test:  {test_total} images ({base_counts['test']} base + {bg_counts['test']} BG, {bg_counts['test']/test_total*100:.1f}% BG)
-# Total: {grand_total} images (100% Zero Session Leakage)
-
-path: {TARGET_DATASET.as_posix()}
-train: images/train
-val: images/val
-test: images/test
-
-nc: 6
-names: ['Chk1', 'Chk2', 'Chk3', 'Chk4', 'Chk5', 'Chk6']
-"""
+    yaml_content = "\n".join([
+        "# Origami Instance Segmentation Dataset v2 (Balanced Session Split + Backgrounds)",
+        "# Base: v1 balanced split (1,963 images)",
+        f"# Backgrounds: {sum(bg_counts.values())} authentic images",
+        "#",
+        f"# Train: {train_total} images ({base_counts['train']} base + {bg_counts['train']} BG, {bg_counts['train']/train_total*100:.1f}% BG)",
+        f"# Val:   {val_total} images ({base_counts['val']} base + {bg_counts['val']} BG, {bg_counts['val']/val_total*100:.1f}% BG)",
+        f"# Test:  {test_total} images ({base_counts['test']} base + {bg_counts['test']} BG, {bg_counts['test']/test_total*100:.1f}% BG)",
+        f"# Total: {grand_total} images (100% Zero Session Leakage)",
+        "",
+        f"path: {to_portable_path(TARGET_DATASET, root=ROOT)}",
+        "train: images/train",
+        "val: images/val",
+        "test: images/test",
+        "",
+        "nc: 6",
+        "names: ['Chk1', 'Chk2', 'Chk3', 'Chk4', 'Chk5', 'Chk6']",
+        "",
+    ])
     with open(TARGET_YAML, "w", encoding="utf-8") as f:
         f.write(yaml_content)
     print(f"  YAML saved to {TARGET_YAML}")

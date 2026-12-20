@@ -30,6 +30,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.evaluation.audit_dataset_leakage import audit_dataset
+from scripts.path_utils import to_portable_path
 
 V2_BG_DATASET = ROOT / "data" / "origami_seg_v2_bg_balanced"
 NEW_HN_FRAMES = ROOT / "data" / "unseen_hard_negatives" / "frames"
@@ -171,21 +172,25 @@ def main() -> None:
 
     # 4. Generate YAML Config
     print("\n[STEP 3/3] Generating Dataset YAML Config...")
-    yaml_content = f"""# Origami Instance Segmentation Dataset v4 (v2 Clean + Blank-Paper & Empty-Hand Hard Negatives)
-# Balanced Zero-Leakage Session Split (Online Augmentation Only — No Roboflow Pre-Aug)
-# Train: session_001, 002, 003, 005 (1,374 clean origami) + {bg_counts['train']} BG ({split_counts['train']} imgs, {train_bg_pct:.1f}% BG)
-# Val:   session_004 clean daylight bedroom + {bg_counts['val']} BG ({split_counts['val']} imgs)
-# Test:  session_006 clean glossy floor tiles + {bg_counts['test']} BG ({split_counts['test']} imgs)
-# Unseen Holdout Hard-Negative Benchmark: {HOLDOUT_DIR.resolve().as_posix()} ({new_holdout_hn} imgs)
-
-path: {TARGET_DATASET.resolve().as_posix()}
-train: images/train
-val: images/val
-test: images/test
-
-nc: 6
-names: ['Chk1', 'Chk2', 'Chk3', 'Chk4', 'Chk5', 'Chk6']
-"""
+    holdout_rel = to_portable_path(HOLDOUT_DIR)
+    dataset_rel = to_portable_path(TARGET_DATASET)
+    yaml_content = "\n".join([
+        "# Origami Instance Segmentation Dataset v4 (v2 Clean + Blank-Paper & Empty-Hand Hard Negatives)",
+        "# Balanced Zero-Leakage Session Split (Online Augmentation Only — No Roboflow Pre-Aug)",
+        f"# Train: session_001, 002, 003, 005 (1,374 clean origami) + {bg_counts['train']} BG ({split_counts['train']} imgs, {train_bg_pct:.1f}% BG)",
+        f"# Val:   session_004 clean daylight bedroom + {bg_counts['val']} BG ({split_counts['val']} imgs)",
+        f"# Test:  session_006 clean glossy floor tiles + {bg_counts['test']} BG ({split_counts['test']} imgs)",
+        f"# Unseen Holdout Hard-Negative Benchmark: {holdout_rel} ({new_holdout_hn} imgs)",
+        "",
+        f"path: {dataset_rel}",
+        "train: images/train",
+        "val: images/val",
+        "test: images/test",
+        "",
+        "nc: 6",
+        "names: ['Chk1', 'Chk2', 'Chk3', 'Chk4', 'Chk5', 'Chk6']",
+        "",
+    ])
     TARGET_YAML.write_text(yaml_content, encoding="utf-8")
     print(f"  -> Saved config: {TARGET_YAML}")
 

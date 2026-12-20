@@ -12,6 +12,10 @@ from pathlib import Path
 from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.path_utils import resolve_project_path, resolved_ultralytics_yaml
 
 
 def parse_args():
@@ -138,18 +142,20 @@ def main():
         model = YOLO(str(last_ckpt))
         results = model.train(resume=True)
     else:
+        data_yaml_path = resolve_project_path(args.data, root=ROOT)
         model = YOLO(args.model)
-        results = model.train(
-            data=args.data,
-            epochs=args.epochs,
-            batch=args.batch,
-            imgsz=args.imgsz,
-            workers=args.workers,
-            project=args.project,
-            name=args.name,
-            device=args.device if args.device else None,
-            cache=args.cache if args.cache.lower() != "false" else False,
-            amp=True,
+        with resolved_ultralytics_yaml(data_yaml_path, root=ROOT) as effective_yaml:
+            results = model.train(
+                data=str(effective_yaml),
+                epochs=args.epochs,
+                batch=args.batch,
+                imgsz=args.imgsz,
+                workers=args.workers,
+                project=args.project,
+                name=args.name,
+                device=args.device if args.device else None,
+                cache=args.cache if args.cache.lower() != "false" else False,
+                amp=True,
             # Multi-color paper augmentations:
             hsv_h=0.50,         # Hue jitter: shifts hue dramatically to generalize across paper colors
             hsv_s=0.70,         # Saturation jitter: simulates faded paper vs vibrant paper
