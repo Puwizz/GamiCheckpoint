@@ -14,6 +14,7 @@ import {
   TutorMode,
   OrigamiFigureSummary,
   OrigamiFigureDetail,
+  buildStepMatchRulesFromFigure,
 } from './types';
 
 const API_PREDICT_BASE = '/api/predict';
@@ -277,7 +278,11 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // --- UI Helper Functions ---
-  function setStatusBox(status: UIStatusState, streak: number = 0): void {
+  function setStatusBox(
+    status: UIStatusState,
+    streak: number = 0,
+    requiredStreak: number = sessionEngine.getRequiredStreak(),
+  ): void {
     if (!resultDisplay) return;
     const statusIcon = resultDisplay.querySelector('.status-icon');
     const statusTitle = resultDisplay.querySelector('.status-text h3') as HTMLElement | null;
@@ -295,7 +300,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (streakBarContainer && streakBarFill) {
       if (streak > 0 && status.kind !== 'incorrect') {
         streakBarContainer.classList.remove('hidden');
-        const percent = Math.min(100, Math.round((streak / 3) * 100));
+        const percent = Math.min(100, Math.round((streak / Math.max(1, requiredStreak)) * 100));
         streakBarFill.style.width = `${percent}%`;
       } else {
         streakBarContainer.classList.add('hidden');
@@ -891,10 +896,15 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch {
           // ignore non-json response
         }
-        if (reqFlowVersion !== flowVersion || !cameraAdapter.hasActiveStream()) {
+        if (
+          reqStep !== sessionEngine.getState().currentStep ||
+          reqFlowVersion !== flowVersion ||
+          !cameraAdapter.hasActiveStream()
+        ) {
           return;
         }
         console.warn('Prediction API error:', response.status, errorMsg);
+        sessionEngine.handleTransientError();
         showToast('warning', errorMsg);
         setStatusBox({
           kind: 'incorrect',
@@ -918,7 +928,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
       if (data.error) {
         console.error('API Error:', data.error);
+        const decayedStreak = sessionEngine.handleTransientError();
         showToast('warning', data.error);
+        setStatusBox(
+          {
+            kind: 'waiting',
+            icon: '!',
+            title: 'เกิดข้อผิดพลาดในการตรวจจับ',
+            description: data.error,
+          },
+          decayedStreak,
+        );
         hudOverlay.clear();
         return;
       }
@@ -965,28 +985,48 @@ document.addEventListener('DOMContentLoaded', () => {
           break;
 
         case 'CONFIRMING':
-          setStatusBox(action.status, action.streak);
+          setStatusBox(action.status, action.streak, action.requiredStreak);
           if (senpaiTip && action.tip) senpaiTip.textContent = action.tip;
-          hudOverlay.updateFromAPI(data, reqStep, 'tracking', `${action.streak}/3`, sourceDimensions);
+          hudOverlay.updateFromAPI(
+            data,
+            reqStep,
+            'tracking',
+            `${action.streak}/${action.requiredStreak}`,
+            sourceDimensions,
+          );
           break;
 
         case 'MATCH_SUCCESS':
-          setStatusBox(action.status, 3);
+          setStatusBox(
+            action.status,
+            sessionEngine.getRequiredStreak(),
+            sessionEngine.getRequiredStreak(),
+          );
           hudOverlay.updateFromAPI(data, reqStep, 'matched', 'PASS', sourceDimensions);
           tutor.handleStepVerified(action.finishedStep);
           break;
 
         case 'ALL_COMPLETE':
-          setStatusBox(action.status, 3);
+          setStatusBox(
+            action.status,
+            sessionEngine.getRequiredStreak(),
+            sessionEngine.getRequiredStreak(),
+          );
           hudOverlay.updateFromAPI(data, reqStep, 'matched', 'COMPLETE', sourceDimensions);
           tutor.handleStepVerified(total);
           break;
       }
     } catch (err: any) {
-      if (err?.name === 'AbortError' || reqFlowVersion !== flowVersion || !cameraAdapter.hasActiveStream()) {
+      if (
+        err?.name === 'AbortError' ||
+        reqStep !== sessionEngine.getState().currentStep ||
+        reqFlowVersion !== flowVersion ||
+        !cameraAdapter.hasActiveStream()
+      ) {
         return;
       }
       console.error('Fetch error:', err);
+      sessionEngine.handleTransientError();
       showToast('warning', 'การเชื่อมต่อเซิร์ฟเวอร์ขัดข้อง กรุณาตรวจสอบสถานะเซิร์ฟเวอร์');
       setStatusBox({
         kind: 'incorrect',
@@ -1308,7 +1348,10 @@ document.addEventListener('DOMContentLoaded', () => {
     celebrationModal?.classList.add('hidden');
 
     // Configure session engine & coordinator (triggers onStepChange -> updateCurrentStepUI & loadVideoForStep)
-    sessionEngine.reconfigure(fig.total_steps, activeStepDefs);
+    sessionEngine.reconfigure(fig.total_steps, activeStepDefs, {
+      matchStreakRequired: fig.match_streak_required,
+      stepMatchRules: buildStepMatchRulesFromFigure(fig),
+    });
     tutor.reconfigure(fig.total_steps, activeGuides, `gamisenpai_progress_${fig.id}`);
     applyModeUI(tutor.getMode());
     window.scrollTo({ top: 0, behavior: 'smooth' });

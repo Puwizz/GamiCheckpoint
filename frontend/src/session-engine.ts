@@ -7,6 +7,7 @@ import {
   STEPS,
   getStepNumber,
   StepDefinition,
+  StepMatchRule,
 } from './types';
 
 export type SessionStatusKind = 'waiting' | 'correct' | 'incorrect';
@@ -18,20 +19,29 @@ export interface UIStatusState {
   description: string;
 }
 
+export interface SessionEngineConfig {
+  matchStreakRequired?: number;
+  stepMatchRules?: Record<number, StepMatchRule>;
+  now?: () => number;
+}
+
 export type EvaluationAction =
   | { type: 'FRAME_NOT_READY'; status: UIStatusState }
   | { type: 'UNRECOGNIZED'; status: UIStatusState; tip: string }
   | { type: 'LOW_CONFIDENCE'; status: UIStatusState; tip: string; detectedStep: number; confidence: number }
   | { type: 'LOCKED_MISMATCH'; status: UIStatusState; tip: string; detectedStep: number; confidence: number; overlayState: 'tracking' | 'locked' }
-  | { type: 'CONFIRMING'; status: UIStatusState; detectedStep: number; confidence: number; streak: number; tip?: string }
-  | { type: 'MATCH_SUCCESS'; status: UIStatusState; finishedStep: number; nextStep: number | null; confidence: number }
-  | { type: 'ALL_COMPLETE'; status: UIStatusState; confidence: number };
+  | { type: 'CONFIRMING'; status: UIStatusState; detectedStep: number; confidence: number; streak: number; requiredStreak: number; tip?: string }
+  | { type: 'MATCH_SUCCESS'; status: UIStatusState; finishedStep: number; nextStep: number | null; confidence: number; verificationDelayMs: number }
+  | { type: 'ALL_COMPLETE'; status: UIStatusState; confidence: number; verificationDelayMs: number };
 
 export interface SessionEngineState {
   currentStep: number;
   completedSteps: Set<number>;
   stepStreak: number;
   isAdvancing: boolean;
+  matchStreakRequired: number;
+  lastVerificationDelayMs: number | null;
+  verificationDelaysMs: Record<number, number>;
 }
 
 export function formatFrameNotReadyStatus(reason?: string): UIStatusState {
@@ -74,21 +84,64 @@ export class StepSessionEngine {
   private completedSteps: Set<number> = new Set();
   private stepStreak: number = 0;
   private isAdvancing: boolean = false;
+  private matchStreakRequired: number = MATCH_STREAK_REQUIRED;
+  private stepMatchRules: Record<number, StepMatchRule> = {};
+  private now: () => number = () => Date.now();
+  private stepVerificationStartedAt: number | null = null;
+  private lastVerificationDelayMs: number | null = null;
+  private verificationDelaysMs: Record<number, number> = {};
 
-  constructor(initialStep: number = 1, totalSteps: number = TOTAL_STEPS, steps: StepDefinition[] = STEPS) {
+  constructor(
+    initialStep: number = 1,
+    totalSteps: number = TOTAL_STEPS,
+    steps: StepDefinition[] = STEPS,
+    config?: SessionEngineConfig,
+  ) {
     this.currentStep = initialStep;
     this.totalSteps = totalSteps;
     this.steps = steps;
+    this.applyConfig(config);
   }
 
-  public configure(totalSteps: number, steps: StepDefinition[]): void {
+  private applyConfig(config?: SessionEngineConfig): void {
+    if (!config) return;
+    if (
+      config.matchStreakRequired !== undefined &&
+      Number.isFinite(config.matchStreakRequired)
+    ) {
+      this.matchStreakRequired = Math.max(1, Math.floor(config.matchStreakRequired));
+    }
+    if (config.stepMatchRules !== undefined) {
+      this.stepMatchRules = { ...config.stepMatchRules };
+    }
+    if (config.now !== undefined) {
+      this.now = config.now;
+    }
+  }
+
+  public getRequiredStreak(): number {
+    return this.matchStreakRequired;
+  }
+
+  public configure(
+    totalSteps: number,
+    steps: StepDefinition[],
+    config?: SessionEngineConfig,
+  ): void {
     this.totalSteps = totalSteps;
     this.steps = steps;
+    this.matchStreakRequired = MATCH_STREAK_REQUIRED;
+    this.stepMatchRules = {};
+    this.applyConfig(config);
     this.reset();
   }
 
-  public reconfigure(totalSteps: number, steps: StepDefinition[]): void {
-    this.configure(totalSteps, steps);
+  public reconfigure(
+    totalSteps: number,
+    steps: StepDefinition[],
+    config?: SessionEngineConfig,
+  ): void {
+    this.configure(totalSteps, steps, config);
   }
 
   public getState(): SessionEngineState {
@@ -97,6 +150,9 @@ export class StepSessionEngine {
       completedSteps: new Set(this.completedSteps),
       stepStreak: this.stepStreak,
       isAdvancing: this.isAdvancing,
+      matchStreakRequired: this.matchStreakRequired,
+      lastVerificationDelayMs: this.lastVerificationDelayMs,
+      verificationDelaysMs: { ...this.verificationDelaysMs },
     };
   }
 
@@ -105,6 +161,9 @@ export class StepSessionEngine {
     this.completedSteps.clear();
     this.stepStreak = 0;
     this.isAdvancing = false;
+    this.stepVerificationStartedAt = null;
+    this.lastVerificationDelayMs = null;
+    this.verificationDelaysMs = {};
   }
 
   public setStep(step: number, completed?: number[]): void {
@@ -119,20 +178,52 @@ export class StepSessionEngine {
     }
     this.stepStreak = 0;
     this.isAdvancing = false;
+    this.stepVerificationStartedAt = null;
   }
 
   public decayStreak(): number {
     this.stepStreak = Math.max(0, this.stepStreak - 1);
+    if (this.stepStreak === 0) {
+      this.stepVerificationStartedAt = null;
+    }
     return this.stepStreak;
+  }
+
+  public handleTransientError(): number {
+    return this.decayStreak();
   }
 
   public advanceToNextStep(): void {
     if (this.currentStep <= this.totalSteps) {
       this.completedSteps.add(this.currentStep);
+      this.currentStep = Math.min(this.totalSteps + 1, this.currentStep + 1);
     }
-    this.currentStep += 1;
     this.stepStreak = 0;
     this.isAdvancing = false;
+    this.stepVerificationStartedAt = null;
+  }
+
+  private resolveMatchRule(data: VerificationResult): StepMatchRule {
+    const baseRule =
+      this.stepMatchRules[this.currentStep] ||
+      STEP_MATCH_RULES[this.currentStep] || { minConfidence: 55, minTopGap: 8 };
+    const apiThresholds = data.recognition_thresholds;
+    if (!apiThresholds) {
+      return baseRule;
+    }
+    const minConfidence =
+      typeof apiThresholds.min_confidence === 'number' &&
+      Number.isFinite(apiThresholds.min_confidence) &&
+      apiThresholds.min_confidence >= 0
+        ? Math.min(100, apiThresholds.min_confidence)
+        : baseRule.minConfidence;
+    const minTopGap =
+      typeof apiThresholds.min_top_gap === 'number' &&
+      Number.isFinite(apiThresholds.min_top_gap) &&
+      apiThresholds.min_top_gap >= 0
+        ? Math.min(100, apiThresholds.min_top_gap)
+        : baseRule.minTopGap;
+    return { minConfidence, minTopGap };
   }
 
   public evaluatePrediction(data: VerificationResult): EvaluationAction {
@@ -142,12 +233,13 @@ export class StepSessionEngine {
         status: {
           kind: 'waiting',
           icon: '...',
-          title: `Step ${this.currentStep} unlocked`,
-          description: 'Transitioning to next step...',
+          title: `ขั้นตอนที่ ${this.currentStep} ผ่านแล้ว`,
+          description: 'กำลังเปลี่ยนไปยังขั้นตอนถัดไป...',
         },
         detectedStep: this.currentStep,
         confidence: 0,
-        streak: 0,
+        streak: this.stepStreak,
+        requiredStreak: this.matchStreakRequired,
       };
     }
 
@@ -161,6 +253,7 @@ export class StepSessionEngine {
           description: `The model detected all ${this.totalSteps} checkpoints in order.`,
         },
         confidence: data.confidence || 0,
+        verificationDelayMs: this.lastVerificationDelayMs ?? 0,
       };
     }
 
@@ -261,12 +354,14 @@ export class StepSessionEngine {
       };
     }
 
-    // Step matches: Accumulate streak with Leaky Bucket
-    this.stepStreak = Math.min(MATCH_STREAK_REQUIRED, this.stepStreak + 1);
+    const nowMs = this.now();
+    if (this.stepStreak === 0 && this.stepVerificationStartedAt === null) {
+      this.stepVerificationStartedAt = nowMs;
+    }
+    this.stepStreak = Math.min(this.matchStreakRequired, this.stepStreak + 1);
 
-    // If streak reached requirement, evaluate match rule
-    if (this.stepStreak >= MATCH_STREAK_REQUIRED) {
-      const matchRule = STEP_MATCH_RULES[this.currentStep] || { minConfidence: 55, minTopGap: 10 };
+    if (this.stepStreak >= this.matchStreakRequired) {
+      const matchRule = this.resolveMatchRule(data);
       const topGap = Number(data.top_gap || 0);
 
       if (confidence < matchRule.minConfidence || topGap < matchRule.minTopGap) {
@@ -282,17 +377,23 @@ export class StepSessionEngine {
           detectedStep,
           confidence,
           streak: this.stepStreak,
+          requiredStreak: this.matchStreakRequired,
           tip: data.coaching_hint || this.steps[this.currentStep - 1]?.tip || '',
         };
       }
 
-      // Checkpoint matched successfully
-      this.isAdvancing = true;
+      const delayMs =
+        this.stepVerificationStartedAt !== null
+          ? Math.max(0, nowMs - this.stepVerificationStartedAt)
+          : 0;
       const finished = this.currentStep;
       const next = finished === this.totalSteps ? null : finished + 1;
+      this.lastVerificationDelayMs = delayMs;
+      this.verificationDelaysMs[finished] = delayMs;
+      this.stepVerificationStartedAt = null;
+      this.completedSteps.add(finished);
 
       if (next === null) {
-        this.completedSteps.add(finished);
         this.currentStep = this.totalSteps + 1;
         this.isAdvancing = false;
         return {
@@ -304,9 +405,11 @@ export class StepSessionEngine {
             description: `ระบบตรวจพบความถูกต้องครบทั้ง ${this.totalSteps} ขั้นตอนเรียบร้อยแล้ว`,
           },
           confidence,
+          verificationDelayMs: delayMs,
         };
       }
 
+      this.isAdvancing = true;
       return {
         type: 'MATCH_SUCCESS',
         status: {
@@ -318,21 +421,22 @@ export class StepSessionEngine {
         finishedStep: finished,
         nextStep: next,
         confidence,
+        verificationDelayMs: delayMs,
       };
     }
 
-    // Accumulating streak
     return {
       type: 'CONFIRMING',
       status: {
         kind: 'waiting',
         icon: '...',
-        title: `กำลังตรวจความถูกต้อง (${this.stepStreak}/${MATCH_STREAK_REQUIRED})`,
+        title: `กำลังตรวจความถูกต้อง (${this.stepStreak}/${this.matchStreakRequired})`,
         description: 'ถือชิ้นงานท่านี้ไว้นิ่งๆ เพื่อให้ระบบยืนยันผล',
       },
       detectedStep,
       confidence,
       streak: this.stepStreak,
+      requiredStreak: this.matchStreakRequired,
       tip: data.coaching_hint || this.steps[this.currentStep - 1]?.tip || '',
     };
   }

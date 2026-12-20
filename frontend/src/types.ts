@@ -114,12 +114,12 @@ export interface StepMatchRule {
 }
 
 export const STEP_MATCH_RULES: Record<number, StepMatchRule> = {
-  1: { minConfidence: 35, minTopGap: 5 },
-  2: { minConfidence: 35, minTopGap: 5 },
-  3: { minConfidence: 35, minTopGap: 5 },
-  4: { minConfidence: 45, minTopGap: 5 },
-  5: { minConfidence: 48, minTopGap: 5 },
-  6: { minConfidence: 45, minTopGap: 5 },
+  1: { minConfidence: 35, minTopGap: 12 },
+  2: { minConfidence: 55, minTopGap: 12 },
+  3: { minConfidence: 55, minTopGap: 12 },
+  4: { minConfidence: 55, minTopGap: 12 },
+  5: { minConfidence: 55, minTopGap: 12 },
+  6: { minConfidence: 55, minTopGap: 12 },
 };
 
 export function getStepNumber(stepKey?: string | null): number {
@@ -233,6 +233,44 @@ export interface FigureStepDetail {
 }
 
 export interface OrigamiFigureDetail extends OrigamiFigureSummary {
+  conf_threshold?: number;
+  min_top_gap?: number;
+  match_streak_required?: number;
   steps: FigureStepDetail[];
+}
+
+function normalizePercentThreshold(raw: unknown, fallback: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return fallback;
+  }
+  const scaled = raw <= 1 ? raw * 100 : raw;
+  return Math.min(100, scaled);
+}
+
+function normalizeGapThreshold(raw: unknown, fallback: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return fallback;
+  }
+  return Math.min(100, raw);
+}
+
+export function buildStepMatchRulesFromFigure(
+  fig: OrigamiFigureDetail,
+): Record<number, StepMatchRule> {
+  if (!Array.isArray(fig.steps)) {
+    return {};
+  }
+  const figMinConf = normalizePercentThreshold(fig.conf_threshold, 55);
+  const minTopGap = normalizeGapThreshold(fig.min_top_gap, 8);
+
+  const rules: Record<number, StepMatchRule> = {};
+  for (const step of fig.steps) {
+    if (!Number.isInteger(step.step_number) || step.step_number < 1) {
+      continue;
+    }
+    const minConfidence = normalizePercentThreshold(step.min_confidence, figMinConf);
+    rules[step.step_number] = { minConfidence, minTopGap };
+  }
+  return rules;
 }
 
