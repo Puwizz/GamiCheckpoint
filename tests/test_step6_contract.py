@@ -82,7 +82,7 @@ class Step6ContractTests(unittest.TestCase):
         self.assertNotIn("status", payload)
         self.assertNotIn("same_step_probabilities", payload)
 
-        self.assertEqual(model_info["task"], "step-classification")
+        self.assertEqual(model_info["task"], "instance-segmentation")
         self.assertEqual(model_info["figure"], "crane")
         self.assertEqual(model_info["classes"], list(STEP_CLASSES))
         self.assertIn("model_loaded", model_info)

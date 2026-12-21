@@ -90,6 +90,7 @@ data/*.zip
 !data/samples/*.png
 !checkpoints/*.png
 !docs/assets/*
+!docs/assets/failure_cases/*.jpg
 
 # === Models & Checkpoints ===
 *.pt
