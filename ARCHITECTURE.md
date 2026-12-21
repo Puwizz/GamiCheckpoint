@@ -76,9 +76,9 @@ Processing deep neural networks on unready or irrelevant video frames wastes ser
    - Evaluates frame luminance (`CAMERA_READY_MIN_LUMA = 22.0`), dark pixel ratio (`CAMERA_READY_DARK_RATIO = 0.70`), and standard deviation contrast (`CAMERA_READY_MIN_CONTRAST = 6.0`).
    - Immediately intercepts empty frames, covered cameras, or virtual camera placeholder screens (such as Iriun Webcam / OBS waiting screens) in OpenCV/NumPy without invoking PyTorch.
 2. **Tier 2 — Instance Segmentation & Margin Verification (`StepVerifier`):**
-   - Enforces a minimum confidence threshold (`conf_threshold`, default 55%).
-   - Enforces a top-runner-up margin gap (`min_top_gap`, default 8.0 percentage points) to reject ambiguous intermediate folds.
-   - Suppresses background false positives via the explicit negative class `Chk0_NonOrigami`.
+   - Enforces per-step minimum confidence thresholds defined authoritatively in `configs/figures/crane.json` (`Chk1: 35%`, `Chk2–Chk6: 55%`).
+   - Enforces a top-runner-up margin gap (`min_top_gap`, default `12.0` percentage points) to reject ambiguous intermediate folds.
+   - Suppresses background false positives via 0-byte empty background hard-negative supervision (Dataset v4 / Run 12) instead of a synthetic non-origami class.
 
 ### 2.4. Zero-Leakage Machine Learning Philosophy
 Computer vision models easily overfit to room-specific background artifacts (e.g., desk grain, lighting hue). 
@@ -87,7 +87,9 @@ Computer vision models easily overfit to room-specific background artifacts (e.g
 
 ### 2.5. Production Defense in Depth
 - **Dedicated Orchestrator Healthcheck (`/api/health`):** Returns HTTP 200 only when default models and registry catalogs are verified, and HTTP 503 during startup or weight absence.
-- **Strict Error Boundary Differentiation:** HTTP 400 is strictly reserved for client-side corrupted or invalid image payloads (`UnidentifiedImageError`, `ValueError`), while unexpected internal exceptions return HTTP 500.
+- **Single-Decode Input Validation & Resolution Caps:** Uploaded images are decoded once via PIL with a `<= 25 MP` pixel limit; corrupted images, truncated streams, and `DecompressionBombError` map strictly to HTTP `400`, while unexpected internal exceptions return HTTP `500`.
+- **Per-Figure Concurrency Serialization:** Each figure owns a `threading.Lock` guarded by `INFERENCE_LOCK_TIMEOUT_SECONDS` (default `5.0s`). Contended requests that exceed the lock timeout fail fast with HTTP `503` and `Retry-After: 1` instead of piling up memory or threads.
+- **Structured Logging & Request Tracing:** Every prediction request logs duration and outcome with a validated `X-Request-ID` header (regenerated if invalid) and returns `X-Process-Time-Ms`.
 - **Production Endpoint Protection:** Registry hot-reloading (`GET /api/figures?reload=true`) is blocked when `APP_ENV=production` with HTTP 403 Forbidden.
 - **Resolution Parity:** Standardized on `imgsz=640` across data preparation, model training, offline evaluation, and live inference.
 
@@ -100,7 +102,10 @@ Compiled via Vite into static assets served directly by FastAPI.
 
 - **`session-engine.ts` (`StepSessionEngine`):**
   - Controls video capture initialization, 720p resolution negotiation, frame extraction, and background prediction dispatching.
-  - Implements a leaky-bucket confirmation streak algorithm requiring consecutive positive confirmations before triggering a checkpoint advance.
+  - Manages an explicit 6-state `VerificationState` (`IDLE`, `DETECTING`, `WAITING`, `VERIFIED`, `REJECTED`, `ERROR`) so transient camera/API errors are cleanly separated from incorrect folds.
+  - Reads authoritative `recognition_thresholds` and `match_streak_required: 3` from `/api/figures/{id}`, and runs a leaky-bucket confirmation streak with duplicate-unlock protection.
+- **`verification-client.ts` (`VerificationApiClient`):**
+  - Isolates HTTP communication with an 8-second request timeout, bounded exponential backoff (`150 → 500 → 1500 → 3000 ms`), `Retry-After` header honoring (e.g. on HTTP `503` lock timeout), and strict JSON response validation.
 - **`tutorial-coordinator.ts` (`TutorialCoordinator`):**
   - Manages the Dual-Stage state machine (`watch` mode for video tutorials vs `verify` mode for webcam AI verification).
   - Controls step progression guards (preventing skipping checkpoints), procedural celebratory chime triggers via Web Audio API, and 15-second escape hatch timeouts.
@@ -123,11 +128,11 @@ Built with FastAPI and Starlette concurrency utilities.
 - **API Endpoints:**
   | Endpoint | Method | Purpose | Error Codes |
   | :--- | :--- | :--- | :--- |
-  | `/api/predict` | `POST` | Upload frame for verification | 400, 404, 413, 500, 503 |
+  | `/api/predict` | `POST` | Upload frame for verification (returns `X-Request-ID`, `X-Process-Time-Ms`) | 400, 404, 413, 500, 503 (model missing / lock timeout + `Retry-After: 1`) |
   | `/api/health` | `GET` | Service & model readiness check | 200, 503 |
   | `/api/figures` | `GET` | List available figure summaries | 403 (prod reload) |
-  | `/api/figures/{id}` | `GET` | Retrieve complete figure metadata | 404, 422 |
-  | `/api/model-info` | `GET` | Inspect active figure and class list | 200 |
+  | `/api/figures/{id}` | `GET` | Retrieve complete figure metadata & authoritative `recognition_thresholds` | 404, 422 |
+  | `/api/model-info` | `GET` | Inspect active figure, class list, and `"task": "instance-segmentation"` | 200 |
 
 ### 3.3. ML Inference Engine (`src/`)
 
@@ -161,34 +166,41 @@ sequenceDiagram
     autonumber
     participant Browser as Browser Client (Vite)
     participant API as FastAPI Gateway
+    participant Lock as Per-Figure Lock
     participant Verifier as StepVerifier
     participant Gate as Quality Gate (OpenCV)
     participant YOLO as YoloDetectorAdapter
 
-    Browser->>Browser: Capture frame & export JPEG Blob (quality: 0.8)
+    Browser->>Browser: Capture frame & export JPEG Blob (640px, quality: 0.7)
     Browser->>API: POST /api/predict?figure=crane (multipart/form-data)
     
-    API->>API: Validate MIME type, size limit (≤ 10MB), and figure status
-    API->>API: Decode bytes via PIL in threadpool
+    API->>API: Validate X-Request-ID, MIME type, size limit (≤ 10MB), and figure status
+    API->>API: Single-decode PIL.Image (≤ 25MP; DecompressionBombError → 400)
+    API->>Lock: Acquire lock (INFERENCE_LOCK_TIMEOUT_SECONDS=5.0)
     
-    API->>Verifier: verify_bytes(contents)
-    Verifier->>Gate: assess_frame_readiness(frame_bgr)
-    
-    alt Frame Not Ready (Too Dark / Low Contrast)
-        Gate-->>Verifier: False, reason ("camera_placeholder_or_too_dark")
-        Verifier-->>API: VerificationResult(frame_ready=False, metrics)
-        API-->>Browser: HTTP 200 JSON (frame_ready=False)
-        Browser->>Browser: Display camera placement / lighting alert
-    else Frame Ready
-        Gate-->>Verifier: True, reason ("ok")
-        Verifier->>YOLO: detect(frame_bgr, imgsz=640)
-        YOLO->>YOLO: PyTorch YOLO11s-seg forward pass
-        YOLO-->>Verifier: List[Detection] (boxes, classes, polygon masks)
-        Verifier->>Verifier: Check min_confidence & min_top_gap margin
-        Verifier-->>API: VerificationResult(frame_ready=True, recognized, step, roi)
-        API-->>Browser: HTTP 200 JSON (prediction, confidence, polygon)
-        Browser->>Browser: Accumulate streak in StepSessionEngine
-        Browser->>Browser: Draw segmentation polygon mask on HUD Canvas
+    alt Lock Timeout
+        Lock-->>API: Timeout
+        API-->>Browser: HTTP 503 + Retry-After: 1
+    else Lock Acquired
+        API->>Verifier: verify_pil(image, expected_step)
+        Verifier->>Gate: assess_frame_readiness(frame_bgr)
+        
+        alt Frame Not Ready (Too Dark / Low Contrast)
+            Gate-->>Verifier: False, reason ("camera_placeholder_or_too_dark")
+            Verifier-->>API: VerificationResult(frame_ready=False, metrics)
+            API-->>Browser: HTTP 200 JSON (frame_ready=False) + X-Process-Time-Ms
+            Browser->>Browser: Display camera placement / lighting alert
+        else Frame Ready
+            Gate-->>Verifier: True, reason ("ok")
+            Verifier->>YOLO: detect(frame_bgr, imgsz=640)
+            YOLO->>YOLO: PyTorch YOLO11s-seg forward pass + _refine_polygon
+            YOLO-->>Verifier: List[Detection] (boxes, classes, polygon masks)
+            Verifier->>Verifier: Check per-step min_confidence & min_top_gap (12.0)
+            Verifier-->>API: VerificationResult(frame_ready=True, recognized, step, roi)
+            API-->>Browser: HTTP 200 JSON (prediction, confidence, polygon) + X-Process-Time-Ms
+            Browser->>Browser: Advance VerificationState & accumulate streak (x3)
+            Browser->>Browser: Draw segmentation polygon mask on HUD Canvas
+        end
     end
 ```
 
@@ -231,6 +243,7 @@ flowchart LR
 2. **Container Orchestrator Integration:**
    - Docker `HEALTHCHECK` periodically queries `http://localhost:8000/api/health` every 30s.
    - Kubernetes liveness and readiness probes can cleanly isolate container startup from model readiness.
-3. **Environment Segregation:**
-   - Pre-configured with `APP_ENV=production` by default in the Dockerfile and docker-compose.yml to lock down developer endpoints (e.g., registry force-reload).
+3. **Environment Segregation & Hardened Runtime:**
+   - Runs as a **non-root `appuser`** inside the container with writable cache paths (`YOLO_CONFIG_DIR=/tmp/Ultralytics`, `MPLCONFIGDIR=/tmp/matplotlib`) and Uvicorn launched with `--ws none`.
+   - Pre-configured defaults in `Dockerfile` and `docker-compose.yml`: `APP_ENV=production`, `LOG_LEVEL=INFO`, and `INFERENCE_LOCK_TIMEOUT_SECONDS=5.0`.
    - Configure `CORS_ORIGINS` as a comma-separated list to prevent unauthorized cross-origin requests in production.
