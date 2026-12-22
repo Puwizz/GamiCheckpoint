@@ -74,6 +74,23 @@ python -m uvicorn app.app:app --host 127.0.0.1 --port 8000 --ws none --reload
 ```
 Open **`http://localhost:8000`** in your browser.
 
+### 6. Run with Docker (Recommended for Production)
+The multi-stage [`Dockerfile`](Dockerfile) builds the Vite frontend bundle and runs the FastAPI runtime as a **non-root `appuser`** with `--ws none`, writable temp cache directories (`YOLO_CONFIG_DIR=/tmp/Ultralytics`, `MPLCONFIGDIR=/tmp/matplotlib`), and a built-in `/api/health` healthcheck.
+
+```bash
+docker compose up --build
+```
+
+[`docker-compose.yml`](docker-compose.yml) mounts weights and figure specs read-only (`./checkpoints:/app/checkpoints:ro`, `./configs:/app/configs:ro`) and exposes these environment variables:
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `APP_ENV` | `production` | Locks down dev endpoints (e.g. `?reload=true` returns HTTP 403) |
+| `LOG_LEVEL` | `INFO` | Controls structured API logging verbosity |
+| `CORS_ORIGINS` | *(empty)* | Comma-separated allowed origins for cross-origin deployments |
+| `GAMISENPAI_MODEL_PATH` | *(empty)* | Optional override path for the active `.pt` model weights |
+| `INFERENCE_LOCK_TIMEOUT_SECONDS` | `5.0` | Timeout waiting for the per-figure inference lock before returning HTTP `503` + `Retry-After: 1` |
+
 ---
 
 ## System Architecture
@@ -81,34 +98,39 @@ Open **`http://localhost:8000`** in your browser.
 ```mermaid
 flowchart LR
     subgraph Browser["Client (Browser - TypeScript SPA)"]
-        Cam["Webcam 1280x720"]
+        Cam["Webcam 1280x720<br/>(640px JPEG q=0.7)"]
         Tutor["TutorialCoordinator<br/>(Watch & Verify FSM)"]
         Video["VideoStepLoader<br/>(MP4 Loop + PNG Fallback)"]
-        Engine["StepSessionEngine<br/>(Streak Gate x3)"]
+        Engine["StepSessionEngine<br/>(6-State FSM + Streak Gate x3)"]
+        Client["VerificationApiClient<br/>(8s Timeout + Backoff + Retry-After)"]
         Canvas["AR Viewfinder HUD<br/>(Smooth Polygon Renderer)"]
     end
 
     subgraph Backend["Backend Gateway (FastAPI)"]
-        API["POST /api/predict"]
+        API["POST /api/predict<br/>(Single-Decode ≤25MP + Per-Figure Lock)"]
+        Headers["X-Request-ID &<br/>X-Process-Time-Ms"]
         Media["StaticFiles<br/>(/videos, /references)"]
         Registry["Figure Registry<br/>(configs/figures/*.json)"]
     end
 
     subgraph ML["ML Engine (Ultralytics PyTorch)"]
         Verifier["YoloStepVerifier<br/>(YOLO11s-seg)"]
-        Gating["3-Tier Gating<br/>(Conf 55% | Gap 8%)"]
+        Gating["3-Tier Gating<br/>(Chk1 ≥35% | Chk2-6 ≥55% | Gap ≥12.0)"]
     end
 
     Tutor -->|Watch Mode| Video
     Video -->|Stream MP4| Media
     Tutor -->|Verify Mode| Cam
     Cam -->|Frame Blob| Engine
-    Engine -->|POST JPEG| API
+    Engine -->|POST JPEG| Client
+    Client -->|HTTP Multipart| API
+    API --> Headers
     API --> Registry
     Registry --> Verifier
     Verifier --> Gating
     Gating -->|Masks + Detections| API
-    API -->|HTTP 200 JSON| Engine
+    API -->|HTTP 200 JSON / 503 Busy| Client
+    Client -->|Validated Payload| Engine
     Engine -->|Streak Confirmed| Tutor
     Engine -->|Draw AR Polygon| Canvas
 ```
@@ -116,20 +138,28 @@ flowchart LR
 ### Dual-Stage Coaching & AR Viewfinder
 - **Dual-Stage Workflow (Watch & Verify):**
   - **Watch & Fold Stage:** Interactive MP4 folding tutorial with speed controls (0.5x, 0.75x, 1.0x), seamless looping, and automatic fallback to static high-resolution PNG reference guides if media is unavailable.
-  - **Show & Verify Stage:** Real-time webcam pipeline running a 1 FPS throttled loop with 3-hit confirmation streak accumulator.
+  - **Show & Verify Stage:** Real-time webcam pipeline managed by an explicit 6-state `VerificationState` (`IDLE`, `DETECTING`, `WAITING`, `VERIFIED`, `REJECTED`, `ERROR`) with a 1 FPS polling loop and authoritative `match_streak_required = 3` fetched from `/api/figures/{id}`.
+- **Resilient API Client (`verification-client.ts`):**
+  - Wraps prediction requests with an 8-second timeout, bounded exponential backoff (`150 → 500 → 1500 → 3000 ms`), `Retry-After` header support, and strict JSON payload validation so transient network or lock-busy errors recover cleanly without false rejections.
+- **Hardened FastAPI Gateway (`app/app.py`):**
+  - Performs single-decode PIL validation with a **25 MP** pixel cap (`DecompressionBombError` → HTTP `400`), serializes inference with a per-figure `threading.Lock` (timeout → HTTP `503` + `Retry-After: 1`), and emits structured logs with validated `X-Request-ID` and `X-Process-Time-Ms` headers.
 - **Refined AR Polygon Viewfinder (`hud-overlay.ts`):**
   - **Clean Contours:** Directly draws the smooth segmentation polygon contour with anti-jitter epsilon filtering (`approxPolyDP`), omitting solid rectangular bounding box clutter.
   - **Friendly Coaching Labels:** Displays localized step guidance (e.g. `✓ ขั้นตอนที่ 2: Kite Folds (1/3)`, `จัดตำแหน่งกระดาษในกล้อง`) inside a glassmorphism pill badge with glowing status dot.
   - **Debug Telemetry Toggle:** Developer mode switch in toolbar to inspect raw confidence percentages and detector algorithms on demand.
-- **Verification & Gating Logic:**
-  - **Detector Gating (55%):** Filters out non-origami objects (clothes, furniture, hands). Anything below 55% is marked unrecognized.
-  - **Ambiguity Gating (`top_gap` >= 8%):** If the difference between the top prediction and runner-up class is under 8%, the frame is flagged as ambiguous and rejected.
-  - **Area Ratio Filter (`min_area_ratio` >= 1.5%):** Suppresses tiny spurious background noise.
-  - **Streak Filter:** Requires 3 consecutive consistent prediction frames (`MATCH_STREAK_REQUIRED = 3`) before unlocking the next milestone.
+- **Verification & Gating Logic (`configs/figures/crane.json`):**
+  - **Per-Step Confidence Gating:** `Chk1 >= 35%`, `Chk2–Chk6 >= 55%` (authoritative values served via `/api/figures/{id}` `recognition_thresholds`).
+  - **Ambiguity Gating (`min_top_gap >= 12.0`):** If the margin between the top prediction and runner-up class is below `12.0` percentage points, the frame is flagged as ambiguous and rejected.
+  - **Area Ratio Filter (`min_area_ratio >= 1.5%`):** Suppresses tiny spurious background noise.
+  - **Streak Filter:** Requires 3 consecutive consistent prediction frames (`match_streak_required = 3`) before unlocking the next milestone.
 
 ---
 
-## Model Benchmark (Run 12 — Clean v4 + Scene-Isolated Hard Negatives)
+## Benchmarks (Three-Level Evaluation)
+
+All metrics are generated by reproducible scripts under `scripts/evaluation/` and measured against real unseen splits or the live FastAPI application (zero fabricated values).
+
+### Level 1 — Model Benchmark (Run 12: Clean v4 + Scene-Isolated Hard Negatives)
 
 The production model is **YOLO11s-seg (Run 12)** trained on `data/origami_seg_v4_bg_balanced/` (2,464 unique images: 1,829 train [1,374 clean origami + 455 authentic hard-negative backgrounds, 24.9% BG], 356 val, 279 test) with **online augmentation only** and audited for **Zero Data Leakage** across physical sessions, video IDs (`VID_*`), and MD5 hashes.
 
@@ -165,13 +195,17 @@ The production model is **YOLO11s-seg (Run 12)** trained on `data/origami_seg_v4
 
 > **Hard-Negative Denominator Note:** Run 11 was audited against 196 unseen background frames (`0` train overlap), where blank paper on tile floor triggered `Chk1` at `96.50%`. For Dataset v4, 103 scene-isolated hard-negative frames were moved into Train, and Run 12 was evaluated on the remaining **93 strictly unseen frames** (**72 scene-isolated holdout frames** from `data/unseen_hard_negatives_v4_holdout/` + **21 Test BG frames**, `0` train overlap), producing `0` detections even at `conf >= 0.10`.
 
-### 3. Empirical Evidence & Benchmark Artifacts
+### 3. Error Analysis & Empirical Artifacts (P1.1)
 
-All empirical logs, evaluation reports, raw metrics, and training diagnostics are preserved under `docs/`:
-- **Run 12 Benchmark Report (Production):** [`docs/ORIGAMI_YOLO_RUN12_YOLO11S-SEG_V4_BG_BENCHMARK_REPORT.md`](docs/ORIGAMI_YOLO_RUN12_YOLO11S-SEG_V4_BG_BENCHMARK_REPORT.md)
-- **Run 12 Raw Metrics JSON:** [`docs/origami_yolo_run12_yolo11s-seg_v4_bg_metrics.json`](docs/origami_yolo_run12_yolo11s-seg_v4_bg_metrics.json)
+- **Error Analysis & Failure Gallery (Run 12):** [`docs/FAILURE_ANALYSIS.md`](docs/FAILURE_ANALYSIS.md) | [`docs/run12_error_analysis.json`](docs/run12_error_analysis.json)
+  - Strong confidence separation across Val + Test + Holdout: **TP (`n=551`) mean `0.9161` / median `0.9418`** vs **FP (`n=38`) mean `0.5844` / median `0.5983`** (`0/72` FPs on unseen holdout @ `conf=0.25`).
+  - **Key Data Quality Finding (Gallery #5):** `session_004_train_blkwin_daylight__129__VID_20260827_140506_20260902_210627_331.jpg` contains **7 duplicate `Chk4` GT annotations** vs 1 prediction `Chk4(93.0%)`, directly contributing to `Chk4`'s lower Val `mAP50` (`79.96%`).
+- **Run 12 Benchmark Report (Production):** [`docs/ORIGAMI_YOLO_RUN12_YOLO11S-SEG_V4_BG_BENCHMARK_REPORT.md`](docs/ORIGAMI_YOLO_RUN12_YOLO11S-SEG_V4_BG_BENCHMARK_REPORT.md) | [`docs/origami_yolo_run12_yolo11s-seg_v4_bg_metrics.json`](docs/origami_yolo_run12_yolo11s-seg_v4_bg_metrics.json)
 - **Run 11 Benchmark Report & Metrics (Pre-v4 Audit):** [`docs/ORIGAMI_YOLO_RUN11_YOLO11S-SEG_V3_BG_BENCHMARK_REPORT.md`](docs/ORIGAMI_YOLO_RUN11_YOLO11S-SEG_V3_BG_BENCHMARK_REPORT.md) | [`docs/origami_yolo_run11_yolo11s-seg_v3_bg_metrics.json`](docs/origami_yolo_run11_yolo11s-seg_v3_bg_metrics.json)
 - **Zero-Leakage Session Audit History:** [`docs/DATASET_SPLIT_AND_LEAKAGE_HISTORY.md`](docs/DATASET_SPLIT_AND_LEAKAGE_HISTORY.md)
+- **Run 12 Visual Diagnostics:**
+  - [Run 12 Normalized Confusion Matrix](docs/assets/run12_confusion_matrix_normalized.png)
+  - [Run 12 Confidence Distribution](docs/assets/run12_confidence_distribution.png)
 - **Training Diagnostics & Visual Curves (Run 11 Baseline Artifacts):**
   - [Normalized Confusion Matrix](docs/assets/confusion_matrix_normalized.png)
   - [Training Metrics & Loss Curves (50 Epochs)](docs/assets/results.png)
@@ -180,13 +214,43 @@ All empirical logs, evaluation reports, raw metrics, and training diagnostics ar
 
 ---
 
+### Level 2 — Application-Level Temporal Verification Benchmark (P1.2)
+
+Replays `102` chronologically ordered clip groups (`36` BG + `66` wrong-step negative trials, `66` positive trials = `168` total trials) through `StepVerifier` conditioned strictly on the **target step under test** (zero GT leakage; BG tested against all 6 steps).
+
+| Streak (`k`) | Accuracy (All) | FAR (All) | FAR (`len>=k`) | FRR (All) | FRR (`len>=k`) | BG FP | Wrong-Step FP | Delay Frames (Mean / p95) | Est. @ 5 FPS (Mean / p95) |
+|:---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `2` | 94.05% | 0.98% (1/102) | 1.25% (80 clips) | 13.64% (9/66) | 5.00% (60 clips) | 0/36 | 1/66 | 2.21 / 4.0 | 0.44s / 0.8s |
+| **`3` *(prod)*** | **90.48%** | **0.98% (1/102)** | **1.67% (60 clips)** | **22.73% (15/66)** | **7.27% (55 clips)** | **0/36** | **1/66** | **3.22 / 5.0** | **0.64s / 1.0s** |
+| `4` | 85.71% | 0.98% (1/102) | 1.96% (51 clips) | 34.85% (23/66) | 6.52% (46 clips) | 0/36 | 1/66 | 4.37 / 6.0 | 0.87s / 1.2s |
+
+Report & raw JSON: [`docs/APPLICATION_BENCHMARK_REPORT.md`](docs/APPLICATION_BENCHMARK_REPORT.md) | [`docs/application_benchmark_metrics.json`](docs/application_benchmark_metrics.json)
+
+---
+
+### Level 3 — System-Level Performance Benchmark (P1.3 — Solo CPU Run)
+
+Measured solo (no CPU contention) on Windows 10, Python `3.11.0`, PyTorch `2.12.0+cpu`, using `5` warm-up + `30` measured origami-only `640px` JPEG uploads (avg `7547.2 bytes`, excluding `bg_*`).
+
+| Stage | Mean (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Min (ms) | Max (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| JPEG Decode (`PIL.Image.open` + `RGB`) | 1.02 | 0.84 | 1.50 | 3.31 | 0.60 | 4.01 |
+| YOLO Detect + `_refine_polygon` | 216.39 | 177.41 | 474.61 | 637.87 | 168.73 | 704.13 |
+| FastAPI `X-Process-Time-Ms` | 189.94 | 180.36 | 232.74 | 282.90 | 164.73 | 298.24 |
+| End-to-End API Roundtrip (`TestClient`) | 191.14 | 181.57 | 234.08 | 284.13 | 166.42 | 299.34 |
+
+- **Effective FPS (Sequential Polling):** `5.23 FPS` | **Error Rate:** `0.0% (0/30)` | **Process RSS:** `223.78 MB → 538.56 MB`
+- Report & raw JSON: [`docs/SYSTEM_PERFORMANCE_BENCHMARK.md`](docs/SYSTEM_PERFORMANCE_BENCHMARK.md) | [`docs/system_performance_metrics.json`](docs/system_performance_metrics.json)
+
+---
+
 ## Operational Scope & Out-of-Distribution Defense
 
 - **Background Hardening:** Built-in negative-class supervision (0-byte labels) in Dataset v4 / Run 12 includes scene-isolated blank-paper and empty-hand hard negatives, eliminating false positives across 93 unseen holdout/test background frames (`0/93` detections at `conf >= 0.10`).
 - **Out-of-Distribution Safeguards:**
-  1. **Global Confidence Gating (55%):** Suppresses low-confidence background artifacts directly at the verifier layer.
-  2. **Ambiguity Gating (`top_gap` >= 8%):** Prevents confused multi-class boundaries.
-  3. **Sequential Step Lock:** Strict state-machine progression requiring the current milestone to be confirmed before unlocking subsequent steps.
+  1. **Per-Step Confidence Gating:** `Chk1 >= 35%`, `Chk2–Chk6 >= 55%` (defined in `configs/figures/crane.json` and served authoritatively to the frontend).
+  2. **Ambiguity Gating (`min_top_gap >= 12.0`):** Prevents confused multi-class boundaries.
+  3. **Sequential Step Lock:** Strict state-machine progression requiring `match_streak_required = 3` consecutive confirmations before unlocking subsequent steps.
 
 ---
 
@@ -197,14 +261,13 @@ The backend dynamically registers all `.json` figure definitions from `configs/f
 ## Testing
 
 ```bash
-# Run backend pytest suite (API, verifier, gating contracts)
+# Run backend pytest suite (171 tests: API, verifier, gating, evaluation scripts)
 pytest tests/ -v
 
-# Run frontend tests and type checks (optional)
-cd frontend
-npm install
-npm run typecheck
-npm test
+# Run frontend typecheck, Vitest unit suite (98 tests), and production build
+npm --prefix frontend run typecheck
+npm --prefix frontend test
+npm --prefix frontend run build
 ```
 
 ---
@@ -213,22 +276,33 @@ npm test
 
 ```text
 GamiSenpai/
-├── app/                  # FastAPI web application
-│   └── app.py            # API routes (/api/figures, /api/predict) & serves frontend/dist
-├── configs/              # Configurations
-│   ├── figures/          # Origami figure definitions (crane.json, frog.json)
-│   └── *.yaml            # YOLO dataset training configs
-├── frontend/             # TypeScript source code (Vite build)
-│   └── src/              # Session engine, camera adapter, canvas HUD
-├── src/                  # Core computer vision & verifier engine
-│   ├── figure_registry.py # Dynamic figure definition registry & in-memory cache
-│   ├── yolo_verifier.py  # YOLO11s-seg adapter and ambiguity gating
-│   └── step_config.py    # Canonical step and class definitions
-├── scripts/              # Automation and training scripts
-│   ├── yolo/split_*.py   # Session-split dataset generators (Zero-Leakage audit)
-│   └── yolo/train_*.py   # YOLO training runners (Windows CUDA stable)
-├── checkpoints/          # Model weights directory (git-ignored)
-└── tests/                # Automated pytest unit test suite
+├── app/                     # FastAPI web application
+│   └── app.py               # API routes (/api/figures, /api/predict, /api/health, /api/model-info)
+├── configs/                 # Configurations
+│   ├── figures/             # Origami figure definitions (crane.json, frog.json)
+│   └── *.yaml               # Portable YOLO dataset configs (data/... relative paths)
+├── docs/                    # Benchmarks, audits, failure gallery & architecture docs
+│   ├── FAILURE_ANALYSIS.md
+│   ├── APPLICATION_BENCHMARK_REPORT.md
+│   ├── SYSTEM_PERFORMANCE_BENCHMARK.md
+│   ├── *_metrics.json
+│   └── assets/              # Diagnostic charts & failure_cases/*.jpg gallery
+├── frontend/                # TypeScript source code (Vite build)
+│   └── src/                 # Session engine, verification-client.ts, camera adapter, canvas HUD
+├── src/                     # Core computer vision & verifier engine
+│   ├── figure_registry.py   # Dynamic figure definition registry & in-memory cache
+│   ├── inference.py         # Frame readiness gate, StepVerifier & adapters
+│   ├── yolo_verifier.py     # YOLO11s-seg adapter and ambiguity gating
+│   └── step_config.py       # Canonical step and class definitions
+├── scripts/                 # Automation, dataset, evaluation & training scripts
+│   ├── path_utils.py        # Shared portable path helper
+│   ├── dataset/             # Session-split & hard-negative dataset builders
+│   ├── evaluation/          # Model error analysis, temporal & system benchmarks
+│   └── training/            # YOLO training runners
+├── checkpoints/             # Model weights directory (git-ignored, mounted at runtime)
+├── Dockerfile               # Multi-stage build (Node 20 + Python 3.11 non-root appuser)
+├── docker-compose.yml       # Production runtime compose configuration
+└── tests/                   # Automated pytest suite (171 tests)
 ```
 
 ---
