@@ -51,6 +51,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
 COPY src/ ./src/
 COPY app/ ./app/
 COPY configs/ ./configs/
+COPY weights/checkpoints/ ./weights/checkpoints/
 
 # Copy compiled frontend SPA from Stage 1
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
@@ -66,6 +67,6 @@ USER appuser
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD curl -f http://localhost:8000/api/health || exit 1
+    CMD curl -f http://localhost:${PORT:-8000}/api/health || exit 1
 
-CMD ["uvicorn", "app.app:app", "--host", "0.0.0.0", "--port", "8000", "--ws", "none"]
+CMD ["sh", "-c", "uvicorn app.app:app --host 0.0.0.0 --port ${PORT:-8000} --ws none"]
