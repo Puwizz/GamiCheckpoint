@@ -19,6 +19,9 @@ data/
 outputs/
 experiments/
 artifacts/
+checkpoints/
+weights/base/
+weights/*.pt
 *.mp4
 *.avi
 *.mov
